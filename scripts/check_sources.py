@@ -56,6 +56,17 @@ def main() -> None:
         failed += 1
         print(f"[失败] {exc.kind}: {exc.message}")
 
+    far = (datetime.date.today() + datetime.timedelta(days=30)).isoformat()
+    print()
+    print(f"== 30 天后（{far}）应当查不到 ==")
+    try:
+        sources.amap_weather(city, far)
+    except sources.SourceError as exc:
+        print(f"[符合预期] {exc.kind}: {exc.message}")
+    else:
+        failed += 1
+        print("[失败] 30 天后居然查到了，说明我们对高德覆盖范围的假设是错的")
+
     print()
     print("全部通过" if failed == 0 else f"{failed} 项失败")
     raise SystemExit(1 if failed else 0)

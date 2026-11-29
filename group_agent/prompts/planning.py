@@ -3,7 +3,6 @@
 import json
 from typing import Any
 
-from ..tools import describe_tools
 from . import vocab as v
 
 VERSION = "2.0"
@@ -15,6 +14,9 @@ _MAPPING = "\n".join(
     f"  {activity} 用 {category} 查（叫法提示，以实际数据为准）"
     for activity, category in v.ACTIVITY_CATEGORY_HINTS.items()
 )
+
+# 工具清单由调用方传进来：本模块只产出文本，不认识工具层。
+_TOOL_TEXT = "@@TOOL_LIST@@"
 
 RULES = f"""
 任务：每轮选择 act / final / ask / give_up 之一；不是一次输出整条工具调用链。
@@ -30,7 +32,7 @@ RULES = f"""
    软偏好尽量照顾。reason 写证据和仍未核实的项目，不声称硬校验已覆盖所有要求。
 
 工具（参数名和可选项以动态说明为准）
-{describe_tools()}
+{_TOOL_TEXT}
 
 活动与候选
 {_MAPPING}
@@ -244,4 +246,6 @@ def _render() -> str:
     return "\n\n".join(blocks)
 
 
-RULES += "\n" + _render() + "\n"
+def build_rules(tool_text: str) -> str:
+    """把工具清单拼进提示词。工具说明由调用方提供，本模块不认识工具层。"""
+    return (RULES + "\n" + _render() + "\n").replace(_TOOL_TEXT, tool_text)

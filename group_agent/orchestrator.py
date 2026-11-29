@@ -26,7 +26,7 @@ from .models import (
 )
 from .prompts import express as express_prompt
 from .prompts import planning, understanding
-from .tools import dispatch, load_places
+from .tools import describe_tools, dispatch, load_places
 from .verifier import PRICE_KEY, verify
 
 # 超过这么多步还没给出方案，就放弃。
@@ -150,9 +150,20 @@ def understand(chat: ChatLog) -> GroupState:
     return apply_delta(GroupState(goal=chat.title, date=chat.date), delta)
 
 
+_RULES: str | None = None
+
+
+def planning_rules() -> str:
+    """规划层规则只拼一次。工具清单来自工具层，提示词模块本身不认识它。"""
+    global _RULES
+    if _RULES is None:
+        _RULES = planning.build_rules(describe_tools())
+    return _RULES
+
+
 def plan(state: GroupState) -> PlannerDecision:
     """调模型决定下一步。格式不对重试一次。"""
-    user = planning.RULES + chr(10) + chr(10) + format_state(state)
+    user = planning_rules() + chr(10) + chr(10) + format_state(state)
     schema = PlannerDecision.model_json_schema()
     last_error = ""
 

@@ -7,7 +7,8 @@
 
 - 保持现有 `StateDelta`、`PlannerDecision`、`FinalDraft`、`MessageOut`、`Minutes` 契约。
 - 本轮只修改本目录和 `tests/test_prompts.py`。不修改主循环、模型、校验器、工具、外部数据源或共享 fixtures。
-- `planning.py` 仍沿用 `describe_tools()` 的现有导入，工具说明继续由真实签名生成。
+- `planning.py` 不再 import 工具层：工具说明由 `orchestrator.planning_rules()` 传入，
+  仍由真实签名生成，只是拼接发生在调用方。
   完全消除提示词对工具层的依赖需要调整编排层注入，本轮没有声称已解决该问题。
 - `unknowns` 仍是普通字符串列表，保留原话、涉及的人和要求性质；没有引入新的可解析协议或约束类型。
 - 本轮规则是对模型的指导，不是新增的确定性校验。不能据此宣称已经保证属性、营业、交通或成分要求。

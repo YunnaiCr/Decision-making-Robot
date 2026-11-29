@@ -10,6 +10,7 @@ QQ 没有公开的聊天记录接口，现实里只有两条路：
 """
 
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -88,7 +89,13 @@ def parse_qq_export(text: str, chat_id: str = "qq", title: str = "") -> ChatLog:
     if not messages:
         raise ValueError("这个文件里只有时间戳，没有消息内容")
 
-    messages = messages[:MAX_MESSAGES]
+    if len(messages) > MAX_MESSAGES:
+        print(
+            f"警告：这份聊天记录有 {len(messages)} 条，只处理前 {MAX_MESSAGES} 条，"
+            f"后面的 {len(messages) - MAX_MESSAGES} 条被忽略",
+            file=sys.stderr,
+        )
+        messages = messages[:MAX_MESSAGES]
 
     return ChatLog(chat_id=chat_id, title=title or chat_id, date=day, messages=messages)
 

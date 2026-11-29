@@ -32,6 +32,7 @@ FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 
 # 一次最多处理多少条：防止某个工具把几百条结果灌进提示词
 MAX_IDS = 50
+# 当前不可达（本地只有 7 个候选）。留着当防御：真要能被触发，就得告诉调用方被截了。
 MAX_RESULTS = 50
 MAX_HEADCOUNT = 1000
 
