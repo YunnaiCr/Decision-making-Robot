@@ -108,8 +108,6 @@ AMAP_KEY=你的key .venv/bin/python scripts/check_sources.py 北京 电影院
 .venv/bin/python scripts/check_llm.py
 ```
 
-## 文档
-
 ## 隐私
 
 聊天记录里如果出现手机号、身份证、邮箱、银行卡，程序会在**发给模型之前**打码
@@ -132,6 +130,8 @@ AMAP_KEY=你的key .venv/bin/python scripts/check_sources.py 北京 电影院
 - **聊天原文仍会发送给模型服务商**，这是功能本身决定的。不想外发就别用它。
 - **真实聊天导出请放进 `private/`**（已在 `.gitignore`），不要放进 `fixtures/`；
   `tests/test_privacy.py` 会扫描已提交的文件，发现手机号/身份证/邮箱就报错。
+
+## 文档
 
 - [架构说明](ARCHITECTURE.md)：为什么这么设计
 - [协作方式](CONTRIBUTING.md)：分支、PR、评审
