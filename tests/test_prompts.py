@@ -242,7 +242,71 @@ def test_expression_examples_match_runtime_facts_and_pass_existing_lint(example)
     if facts["date"] is None:
         assert "日期还没定" in example["message"]
     for detail in facts["unverified"]:
-        assert detail in example["message"]
+        if "peanut" in detail:
+            # A user-facing reminder can translate technical diagnostics instead of copying them.
+            assert "花生" in example["message"] and "未核实" in example["message"]
+        else:
+            assert detail in example["message"]
+
+
+def test_unknown_allergen_reaches_final_message_without_changing_core(monkeypatch):
+    example = _scenario("peanut_advice")
+    state = GroupState.model_validate(example["state"])
+    expected = express.EXAMPLES[-1]
+    seen = []
+
+    def complete(system, user, schema):
+        seen.append(user)
+        assert system == express.SYSTEM
+        assert "没有任何候选标注 peanut，没法判定" in user
+        assert "可以给与需求相关的建议" in system
+        return llm.LLMResult(data={"message": expected["message"]}, tokens=0, ms=0)
+
+    monkeypatch.setattr(llm, "complete_json", complete)
+    result = orchestrator.run(
+        ChatLog(chat_id="synthetic-peanut"), understand_fn=lambda chat: state,
+        plan_fn=lambda current: PlannerDecision.model_validate(copy.deepcopy(example["decision"])),
+    )
+    assert result.status == "ok"  # existing status means no known violation, not confirmed safety
+    assert result.message == expected["message"]
+    assert "待确认" in result.message and "未核实" in result.message and "建议" in result.message
+    assert "已确认安全" not in result.message and "放心吃" not in result.message
+    assert result.total_cost == 88
+    assert len(seen) == 1
+    assert state.constraints[0].severity == "hard"
+
+
+def test_forecast_example_preserves_requested_date(monkeypatch):
+    from pathlib import Path
+
+    payload = json.loads((Path(__file__).resolve().parents[1] / "fixtures/remote/amap_weather.json").read_text(
+        encoding="utf-8"))
+    seen = []
+    actual_source = tools.sources.amap_weather
+
+    def weather(city, date=None):
+        return actual_source(city, date, key="test-key", transport=lambda url: seen.append(url) or payload)
+
+    monkeypatch.setattr(tools.sources, "amap_weather", weather)
+    action = ActionRequest.model_validate(_scenario("forecast")["decision"]["action"])
+    observation = tools.dispatch(action)
+    assert observation.ok
+    assert observation.data["kind"] == "forecast"
+    assert observation.data["date"] == action.arguments["date"]
+    assert "extensions=all" in seen[0]
+
+
+@pytest.mark.parametrize("message", [
+    "人均249，总共83。",
+    "凌晨三点开始，晚上九点结束。",
+    "已经确认不含花生，放心吃。",
+])
+def test_documented_lint_blind_spots_are_not_semantic_approval(message):
+    # Characterization of limits only: these are unacceptable outputs, despite an empty lint result.
+    # Replace this test when a future semantic checker deliberately addresses these cases.
+    facts = {"participants": ["a", "b", "c"], "per_person": 83, "total_cost": 249,
+             "slots": [{"start": "15:00", "end": "17:00"}]}
+    assert express.lint_message(facts, message) == []
 
 
 def test_lint_catches_invented_number():
