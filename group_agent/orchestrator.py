@@ -26,7 +26,7 @@ from .models import (
 )
 from .prompts import express as express_prompt
 from .prompts import planning, understanding
-from .tools import describe_tools, dispatch, load_places
+from .tools import begin_run, describe_tools, dispatch, end_run, load_places
 from .verifier import PRICE_KEY, verify
 
 # 超过这么多步还没给出方案，就放弃。
@@ -326,7 +326,7 @@ def to_final(
     )
 
 
-def run(
+def _run(
     chat: ChatLog,
     understand_fn: Callable[[ChatLog], GroupState] | None = None,
     plan_fn: Callable[[GroupState], PlannerDecision] | None = None,
@@ -372,3 +372,17 @@ def run(
         remember(state, decision.action, observation.data)
 
     raise RuntimeError(f"超过 {MAX_STEPS} 步还没出方案")
+
+
+def run(
+    chat: ChatLog,
+    understand_fn: Callable[[ChatLog], GroupState] | None = None,
+    plan_fn: Callable[[GroupState], PlannerDecision] | None = None,
+    express_fn: Callable[[GroupState, FinalDraft, VerificationResult], str] | None = None,
+) -> FinalPlan:
+    """对外入口：整轮期间启用工具记忆，结束就关掉。"""
+    begin_run()
+    try:
+        return _run(chat, understand_fn, plan_fn, express_fn)
+    finally:
+        end_run()

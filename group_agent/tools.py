@@ -19,6 +19,7 @@ category 不做枚举，属性差异放 Candidate.attrs，所以加一类新东�
 
 import inspect
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -333,6 +334,9 @@ def nearby_options(
     """从某个候选出发、路上不超过 max_travel_min 分钟的候选，按远近排序。"""
     if from_option_id not in places_by_id():
         raise ToolError("not_found", f"没有这个候选: {from_option_id}")
+    if from_option_id not in {option.place_id for option in load_places()}:
+        # 远程候选没有路程数据，宁可明说，也不要悄悄返回空列表
+        raise ToolError("not_found", f"{from_option_id} 是远程候选，没有路程数据")
     max_travel_min = _as_int(max_travel_min, "max_travel_min", minimum=0)
 
     filters = _collect(tags, avoid_tags, attrs, max_price, open_from, open_to, None, min_score)
@@ -401,6 +405,8 @@ def travel_time(from_option_id: str, to_option_id: str) -> dict[str, Any]:
     else:
         minutes = load_travel().get((from_option_id, to_option_id))
     if minutes is None:
+        if from_option_id not in {option.place_id for option in load_places()}:
+            raise ToolError("not_found", f"{from_option_id} 是远程候选，没有路程数据")
         raise ToolError("not_found", f"没测过 {from_option_id} → {to_option_id} 的路程")
 
     return {"from": from_option_id, "to": to_option_id, "minutes": minutes}
@@ -549,7 +555,58 @@ def _fail(tool: str, kind: str, message: str, retryable: bool = False) -> Observ
     )
 
 
+_MEMO: dict[str, Observation] = {}
+_CALLS: list[dict[str, Any]] = []
+_MEMO_ENABLED = False
+
+
+def begin_run() -> None:
+    """主循环开始时打开记忆并清空上一次的痕迹。"""
+    global _MEMO_ENABLED
+    _MEMO.clear()
+    _CALLS.clear()
+    _MEMO_ENABLED = True
+
+
+def end_run() -> None:
+    """主循环结束后关掉记忆，别把这一轮的结果带给下一次直接调用。"""
+    global _MEMO_ENABLED
+    _MEMO_ENABLED = False
+
+
+def call_stats() -> dict[str, Any]:
+    """本次运行的调用统计：总数、命中记忆数、失败数、总耗时。"""
+    return {
+        "calls": len(_CALLS),
+        "cached": sum(1 for item in _CALLS if item["cached"]),
+        "errors": sum(1 for item in _CALLS if not item["ok"]),
+        "ms": sum(item["ms"] for item in _CALLS),
+    }
+
+
+def _memo_key(request: ActionRequest) -> str:
+    args = json.dumps(request.arguments, ensure_ascii=False, sort_keys=True)
+    return f"{request.tool} {args}"
+
+
 def dispatch(request: ActionRequest) -> Observation:
+    """带记忆和计时的入口：同样的工具+参数本轮只执行一次。"""
+    key = _memo_key(request)
+    if _MEMO_ENABLED and key in _MEMO:
+        cached = _MEMO[key]
+        _CALLS.append({"tool": request.tool, "ms": 0, "ok": cached.ok, "cached": True})
+        return cached
+
+    started = time.monotonic()
+    observation = _dispatch_once(request)
+    elapsed = int((time.monotonic() - started) * 1000)
+    _CALLS.append({"tool": request.tool, "ms": elapsed, "ok": observation.ok, "cached": False})
+    if _MEMO_ENABLED:
+        _MEMO[key] = observation
+    return observation
+
+
+def _dispatch_once(request: ActionRequest) -> Observation:
     """把 Planner 给的动作执行掉，返回统一格式的结果。
 
     错误分四类：参数不对（bad_args）、查不到（not_found）、上游读失败
