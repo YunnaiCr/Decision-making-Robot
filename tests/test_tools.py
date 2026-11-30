@@ -469,3 +469,16 @@ def test_io_error_is_retried_then_reported(monkeypatch):
     assert observation.error.kind == "upstream"
     assert observation.error.retryable is True
     assert len(calls) == 2
+
+
+def test_expectations_can_be_derived_from_fixtures():
+    """同样的过滤条件，期望值现算：加一个候选不用回来改断言。"""
+    assert ids(search_options("board_game")) == matching(lambda p: p.category == "board_game")
+    assert ids(search_options("restaurant", max_price=40)) == matching(
+        lambda p: p.category == "restaurant"
+        and p.price_per_person is not None
+        and p.price_per_person <= 40
+    )
+    assert ids(search_options(avoid_tags=["hotpot"])) == matching(
+        lambda p: "hotpot" not in p.tags
+    )
