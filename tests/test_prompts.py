@@ -279,8 +279,11 @@ def test_unknown_allergen_reaches_final_message_without_changing_core(monkeypatc
 def test_forecast_example_preserves_requested_date(monkeypatch):
     from pathlib import Path
 
-    payload = json.loads((Path(__file__).resolve().parents[1] / "fixtures/remote/amap_weather.json").read_text(
-        encoding="utf-8"))
+    fixture_dir = Path(__file__).resolve().parents[1] / "fixtures/remote"
+    fixture_path = fixture_dir / "amap_weather_forecast.json"
+    if not fixture_path.is_file():
+        fixture_path = fixture_dir / "amap_weather.json"  # legacy combined sample
+    payload = json.loads(fixture_path.read_text(encoding="utf-8"))
     seen = []
     actual_source = tools.sources.amap_weather
 
@@ -288,7 +291,10 @@ def test_forecast_example_preserves_requested_date(monkeypatch):
         return actual_source(city, date, key="test-key", transport=lambda url: seen.append(url) or payload)
 
     monkeypatch.setattr(tools.sources, "amap_weather", weather)
-    action = ActionRequest.model_validate(_scenario("forecast")["decision"]["action"])
+    request = copy.deepcopy(_scenario("forecast")["decision"]["action"])
+    # Use a recorded date: fixture updates can change the forecast coverage.
+    request["arguments"]["date"] = payload["forecasts"][0]["casts"][-1]["date"]
+    action = ActionRequest.model_validate(request)
     observation = tools.dispatch(action)
     assert observation.ok
     assert observation.data["kind"] == "forecast"
