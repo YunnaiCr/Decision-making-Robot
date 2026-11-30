@@ -343,7 +343,7 @@ def test_remote_tools_go_through_dispatch_when_patched(monkeypatch):
     monkeypatch.setattr(
         sources,
         "amap_places",
-        lambda keyword, city, limit=5: [
+        lambda keyword, city, limit=5, classify=None: [
             Candidate(place_id="amap-x1", name="测试影院", category="movie", tags=["movie"])
         ],
     )

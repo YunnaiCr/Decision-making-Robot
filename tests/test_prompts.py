@@ -102,7 +102,7 @@ def test_example_tool_requests_run_offline(example, monkeypatch):
     # External examples use injected fake sources, never credentials or a live network.
     from group_agent.models import Candidate
 
-    monkeypatch.setattr(tools.sources, "amap_places", lambda keyword, city, limit=5: [
+    monkeypatch.setattr(tools.sources, "amap_places", lambda keyword, city, limit=5, classify=None: [
         Candidate(place_id="amap-synthetic", name="虚构陶艺地点", category="生活服务",
                   attrs={"source": "amap"})])
     monkeypatch.setattr(tools.sources, "amap_weather", lambda city, date=None: {"city": city, "weather": "晴"})
