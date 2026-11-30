@@ -18,6 +18,14 @@ EXPECTED = ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "AMAP_KEY")
 # 这些键的值可能是密钥，只报长度，不报内容
 SECRET_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 
+# 非密钥项可以显示，但 URL 里可能内嵌密钥参数
+_SECRET_IN_URL = re.compile(r"([?&](?:key|token|secret|password)=)[^&\s]+", re.IGNORECASE)
+
+
+def _mask_secrets(value: str) -> str:
+    """把 URL 里的密钥参数打成 ***，其余原样保留。"""
+    return _SECRET_IN_URL.sub(r"\1***", value)
+
 
 def parse(path: Path) -> tuple[dict[str, str], set[str]]:
     """返回 (生效的键值, 被注释掉的键)。值只在内存里用于量长度，不打印。"""
@@ -47,7 +55,7 @@ def describe(name: str, values: dict[str, str], commented: set[str]) -> str:
             return "未设置（等号后面是空的）"
         if any(hint in name.upper() for hint in SECRET_HINTS):
             return f"已设置（{len(value)} 个字符）"
-        return f"已设置（{value}）"  # 非密钥的项（base_url、model）可以直接看
+        return f"已设置（{_mask_secrets(value)}）"  # base_url、model 可以看，但 URL 里的密钥要先打掉
     if name in commented:
         return "被注释掉了（等于没设，把行首的 # 去掉）"
     return "文件里没有这一行"

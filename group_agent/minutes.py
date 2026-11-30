@@ -71,7 +71,14 @@ def build_facts(chat: ChatLog, plan: FinalPlan, state: GroupState | None = None)
         },
     }
     if state is not None:
-        facts["constraints"] = [c.model_dump(exclude_none=True) for c in state.constraints]
+        # evidence 是原话引用，和 format_state 一样要打码，否则号码会从这条路漏出去
+        facts["constraints"] = [
+            {
+                **constraint.model_dump(exclude_none=True),
+                "evidence": privacy.redact(constraint.evidence),
+            }
+            for constraint in state.constraints
+        ]
         facts["unknowns"] = [privacy.redact(item) for item in state.unknowns]
     return facts
 

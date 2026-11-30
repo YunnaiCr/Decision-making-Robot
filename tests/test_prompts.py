@@ -192,7 +192,7 @@ def test_runtime_plan_receives_new_rules_and_real_state(monkeypatch):
     monkeypatch.setattr(llm, "complete_json", capture)
     decision = orchestrator.plan(state)
     assert decision.action.arguments["attrs"]["private_room"] is True
-    assert planning.RULES in seen["user"]
+    assert orchestrator.planning_rules() in seen["user"]
     assert orchestrator.format_state(state) in seen["user"]
     assert seen["schema"] == PlannerDecision.model_json_schema()
     assert state.model_dump() == before
