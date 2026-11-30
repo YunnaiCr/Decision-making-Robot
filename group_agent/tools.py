@@ -19,13 +19,14 @@ category 不做枚举，属性差异放 Candidate.attrs，所以加一类新东�
 
 import inspect
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
 from pydantic import ValidationError
 
-from . import sources
+from . import classify, sources
 from .models import ActionRequest, Candidate, ErrorInfo, Observation
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
@@ -38,6 +39,11 @@ MAX_HEADCOUNT = 1000
 
 _places: list[Candidate] | None = None
 _travel: dict[tuple[str, str], int] | None = None
+
+# 远程查回来的候选单独登记：fixtures 里没有它们，但后面的排序、算钱、换店
+# 都要能按编号找到，所以单独存一份，查询时和 fixtures 合并。
+_remote: dict[str, Candidate] = {}
+MAX_REMOTE = 200
 
 
 class ToolError(Exception):
@@ -83,8 +89,18 @@ def load_places() -> list[Candidate]:
 
 
 def places_by_id() -> dict[str, Candidate]:
-    """编号到候选的索引。"""
-    return {option.place_id: option for option in load_places()}
+    """编号到候选的索引：本地 fixtures + 本次会话查回来的远程候选。"""
+    index = {option.place_id: option for option in load_places()}
+    index.update(_remote)
+    return index
+
+
+def remember_remote(options: list[Candidate]) -> None:
+    """把远程查到的候选登记下来，后面的工具才能按编号找到它们。"""
+    for option in options:
+        _remote[option.place_id] = option
+    while len(_remote) > MAX_REMOTE:
+        _remote.pop(next(iter(_remote)))
 
 
 def load_travel() -> dict[tuple[str, str], int]:
@@ -184,6 +200,21 @@ def _match(option: Candidate, filters: Filters) -> bool:
         if option.score is None or option.score < filters.min_score:
             return False
     return True
+
+
+def _as_int(value: Any, name: str, minimum: int | None = None, maximum: int | None = None) -> int:
+    """把模型给的参数转成整数。转不动就是参数错，不是代码坏。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ToolError("bad_args", f"{name} 必须是整数，收到 {value!r}")
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ToolError("bad_args", f"{name} 必须是整数，收到 {value!r}") from exc
+    if minimum is not None and number < minimum:
+        raise ToolError("bad_args", f"{name} 不能小于 {minimum}，收到 {number}")
+    if maximum is not None and number > maximum:
+        raise ToolError("bad_args", f"{name} 不能大于 {maximum}，收到 {number}")
+    return number
 
 
 def _pick(option_ids: list[str]) -> list[Candidate]:
@@ -303,8 +334,10 @@ def nearby_options(
     """从某个候选出发、路上不超过 max_travel_min 分钟的候选，按远近排序。"""
     if from_option_id not in places_by_id():
         raise ToolError("not_found", f"没有这个候选: {from_option_id}")
-    if max_travel_min < 0:
-        raise ToolError("bad_args", "max_travel_min 不能是负数")
+    if from_option_id not in {option.place_id for option in load_places()}:
+        # 远程候选没有路程数据，宁可明说，也不要悄悄返回空列表
+        raise ToolError("not_found", f"{from_option_id} 是远程候选，没有路程数据")
+    max_travel_min = _as_int(max_travel_min, "max_travel_min", minimum=0)
 
     filters = _collect(tags, avoid_tags, attrs, max_price, open_from, open_to, None, min_score)
     table = load_travel()
@@ -372,6 +405,8 @@ def travel_time(from_option_id: str, to_option_id: str) -> dict[str, Any]:
     else:
         minutes = load_travel().get((from_option_id, to_option_id))
     if minutes is None:
+        if from_option_id not in {option.place_id for option in load_places()}:
+            raise ToolError("not_found", f"{from_option_id} 是远程候选，没有路程数据")
         raise ToolError("not_found", f"没测过 {from_option_id} → {to_option_id} 的路程")
 
     return {"from": from_option_id, "to": to_option_id, "minutes": minutes}
@@ -379,8 +414,7 @@ def travel_time(from_option_id: str, to_option_id: str) -> dict[str, Any]:
 
 def estimate_cost(option_ids: list[str], headcount: int = 1) -> dict[str, Any]:
     """把几个候选的人均价加起来，按人数算总价。有未知价时给出 missing。"""
-    if not 1 <= headcount <= MAX_HEADCOUNT:
-        raise ToolError("bad_args", f"headcount 要在 1-{MAX_HEADCOUNT} 之间")
+    headcount = _as_int(headcount, "headcount", minimum=1, maximum=MAX_HEADCOUNT)
 
     options = _pick(option_ids)
     missing = [option.place_id for option in options if option.price_per_person is None]
@@ -428,11 +462,17 @@ def weather(city: str, date: str | None = None) -> dict[str, Any]:
 
 
 def search_remote(keyword: str, city: str, limit: int = 5) -> list[Candidate]:
-    """去高德查真实地点。返回的候选没有营业时间，价格也可能缺，所以别当成本地数据。"""
+    """去高德查真实地点。查回来的候选会登记进本次会话，后面的工具都能用。"""
+    count = _as_int(limit, "limit", minimum=1, maximum=25)
     try:
-        return sources.amap_places(keyword, city, limit=max(1, min(int(limit), 25)))
+        found = sources.amap_places(
+            keyword, city, limit=count, classify=classify.classify_types
+        )
     except sources.SourceError as exc:
         raise ToolError(exc.kind, exc.message) from exc
+
+    remember_remote(found)
+    return found
 
 
 # 工具名 -> 函数。加一个工具就在这里注册。
@@ -515,7 +555,58 @@ def _fail(tool: str, kind: str, message: str, retryable: bool = False) -> Observ
     )
 
 
+_MEMO: dict[str, Observation] = {}
+_CALLS: list[dict[str, Any]] = []
+_MEMO_ENABLED = False
+
+
+def begin_run() -> None:
+    """主循环开始时打开记忆并清空上一次的痕迹。"""
+    global _MEMO_ENABLED
+    _MEMO.clear()
+    _CALLS.clear()
+    _MEMO_ENABLED = True
+
+
+def end_run() -> None:
+    """主循环结束后关掉记忆，别把这一轮的结果带给下一次直接调用。"""
+    global _MEMO_ENABLED
+    _MEMO_ENABLED = False
+
+
+def call_stats() -> dict[str, Any]:
+    """本次运行的调用统计：总数、命中记忆数、失败数、总耗时。"""
+    return {
+        "calls": len(_CALLS),
+        "cached": sum(1 for item in _CALLS if item["cached"]),
+        "errors": sum(1 for item in _CALLS if not item["ok"]),
+        "ms": sum(item["ms"] for item in _CALLS),
+    }
+
+
+def _memo_key(request: ActionRequest) -> str:
+    args = json.dumps(request.arguments, ensure_ascii=False, sort_keys=True)
+    return f"{request.tool} {args}"
+
+
 def dispatch(request: ActionRequest) -> Observation:
+    """带记忆和计时的入口：同样的工具+参数本轮只执行一次。"""
+    key = _memo_key(request)
+    if _MEMO_ENABLED and key in _MEMO:
+        cached = _MEMO[key]
+        _CALLS.append({"tool": request.tool, "ms": 0, "ok": cached.ok, "cached": True})
+        return cached
+
+    started = time.monotonic()
+    observation = _dispatch_once(request)
+    elapsed = int((time.monotonic() - started) * 1000)
+    _CALLS.append({"tool": request.tool, "ms": elapsed, "ok": observation.ok, "cached": False})
+    if _MEMO_ENABLED:
+        _MEMO[key] = observation
+    return observation
+
+
+def _dispatch_once(request: ActionRequest) -> Observation:
     """把 Planner 给的动作执行掉，返回统一格式的结果。
 
     错误分四类：参数不对（bad_args）、查不到（not_found）、上游读失败
@@ -531,17 +622,27 @@ def dispatch(request: ActionRequest) -> Observation:
     except TypeError as exc:
         return _fail(request.tool, "bad_args", f"参数不对: {exc}")
 
-    try:
-        data = fn(**request.arguments)
-    except ToolError as exc:
-        return _fail(request.tool, exc.kind, exc.message, exc.retryable)
-    except ValidationError as exc:
-        return _fail(request.tool, "bad_args", str(exc))
-    except (OSError, TimeoutError) as exc:
-        # 读不到 fixtures / 超时这类，换一次可能就好了。
-        return _fail(request.tool, "upstream", f"{type(exc).__name__}: {exc}", retryable=True)
-    except Exception as exc:
-        return _fail(request.tool, "internal", f"{type(exc).__name__}: {exc}")
+    for attempt in range(2):
+        try:
+            data = fn(**request.arguments)
+            break
+        except ToolError as exc:
+            # retryable 的错误换一次可能就好了；不可重试的直接返回
+            if exc.retryable and attempt == 0:
+                continue
+            return _fail(request.tool, exc.kind, exc.message, exc.retryable)
+        except ValidationError as exc:
+            return _fail(request.tool, "bad_args", str(exc))
+        except ValueError as exc:
+            # 参数转换失败（比如把 "五条" 当数量）：这是模型写错参数，不是代码坏了
+            return _fail(request.tool, "bad_args", f"参数不对: {exc}")
+        except (OSError, TimeoutError) as exc:
+            # 读不到 fixtures / 超时这类，重试一次再放弃
+            if attempt == 0:
+                continue
+            return _fail(request.tool, "upstream", f"{type(exc).__name__}: {exc}", retryable=True)
+        except Exception as exc:
+            return _fail(request.tool, "internal", f"{type(exc).__name__}: {exc}")
 
     if data is None:
         args = json.dumps(request.arguments, ensure_ascii=False)

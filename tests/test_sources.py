@@ -18,7 +18,8 @@ def load(name: str) -> dict:
 
 
 PLACES = load("amap_places.json")
-WEATHER = load("amap_weather.json")
+LIVE = load("amap_weather_live.json")
+FORECAST = load("amap_weather_forecast.json")
 
 
 def test_weather_sends_key_and_asks_for_forecast(monkeypatch):
@@ -27,7 +28,7 @@ def test_weather_sends_key_and_asks_for_forecast(monkeypatch):
 
     def transport(url):
         seen["url"] = url
-        return WEATHER
+        return LIVE
 
     fact = amap_weather("北京", transport=transport)
     assert fact["weather"] == "晴"
@@ -42,14 +43,14 @@ def test_weather_with_date_uses_forecast(monkeypatch):
 
     def transport(url):
         seen["url"] = url
-        return WEATHER
+        return FORECAST
 
-    fact = amap_weather("北京", date="2026-11-17", transport=transport)
+    fact = amap_weather("北京", date="2026-11-21", transport=transport)
     # 要预报才请求 all
     assert "extensions=all" in seen["url"]
     assert fact["kind"] == "forecast"
-    assert fact["date"] == "2026-11-17"
-    assert fact["temp_high"] == 14
+    assert fact["date"] == "2026-11-21"
+    assert fact["temp_high"] == 6
 
 
 def test_missing_key_is_unavailable(monkeypatch):

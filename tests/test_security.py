@@ -61,19 +61,21 @@ def test_search_results_are_capped(monkeypatch):
     assert len(tools.search_options()) == tools.MAX_RESULTS
 
 
-def test_remote_limit_is_clamped(monkeypatch):
+def test_remote_limit_above_the_api_max_is_rejected(monkeypatch):
+    """超过高德单页上限就直接说参数错，别悄悄改小然后给一堆看不出来的结果。"""
     seen = {}
 
-    def fake_places(keyword, city, limit=5):
+    def fake_places(keyword, city, limit=5, classify=None):
         seen["limit"] = limit
         return []
 
     monkeypatch.setattr(sources, "amap_places", fake_places)
-    dispatch(ActionRequest(tool="search_remote", arguments={"keyword": "影院", "city": "北京", "limit": 999}))
-    assert seen["limit"] == 25
-
-
-# --- 外部文本净化 --------------------------------------------------------
+    observation = dispatch(
+        ActionRequest(tool="search_remote", arguments={"keyword": "影院", "city": "北京", "limit": 999})
+    )
+    assert observation.ok is False
+    assert observation.error.kind == "bad_args"
+    assert seen == {}
 
 
 def test_clean_collapses_control_chars_and_whitespace():

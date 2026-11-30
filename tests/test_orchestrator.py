@@ -83,3 +83,34 @@ def test_describe_candidate_survives_missing_fields():
     assert "x1" in line
     assert "[other]" in line
     assert "None" not in line
+
+
+def test_tool_failure_does_not_consume_rejections(monkeypatch):
+    """连续三次工具失败，不该被判成“无解”。"""
+    from group_agent import orchestrator, tools
+    from group_agent.models import ActionRequest, ChatLog, FinalDraft, PlannerDecision
+
+    def broken(**kwargs):
+        raise tools.ToolError("upstream", "网络抖了一下")
+
+    monkeypatch.setitem(tools.TOOLS, "broken", broken)
+
+    steps: list[int] = []
+
+    def plan(state):
+        steps.append(1)
+        if len(steps) <= 3:
+            return PlannerDecision(kind="act", action=ActionRequest(tool="broken"))
+        return PlannerDecision(
+            kind="final", draft=FinalDraft(participants=["小明"], slots=[])
+        )
+
+    result = orchestrator.run(
+        ChatLog(chat_id="t"),
+        understand_fn=lambda chat: GroupState(participants=["小明"]),
+        plan_fn=plan,
+        express_fn=lambda state, draft, verification: "好",
+    )
+
+    assert result.status == "ok"
+    assert len(steps) == 4

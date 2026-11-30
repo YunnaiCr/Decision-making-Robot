@@ -60,7 +60,9 @@ def test_new_activity_and_numeric_preference_are_preserved():
 
 
 def test_activity_alternatives_are_not_conjunctive_constraints():
-    delta = StateDelta.model_validate(understanding.EXAMPLES[3]["delta"])
+    # 按 note 找示例，不按索引：以后加示例不会把这条测试打挂
+    example = next(item for item in understanding.EXAMPLES if "二选一" in item["note"])
+    delta = StateDelta.model_validate(example["delta"])
     assert delta.add_constraints == []
     assert any("二选一" in item for item in delta.unknowns)
 
@@ -102,7 +104,7 @@ def test_example_tool_requests_run_offline(example, monkeypatch):
     # External examples use injected fake sources, never credentials or a live network.
     from group_agent.models import Candidate
 
-    monkeypatch.setattr(tools.sources, "amap_places", lambda keyword, city, limit=5: [
+    monkeypatch.setattr(tools.sources, "amap_places", lambda keyword, city, limit=5, classify=None: [
         Candidate(place_id="amap-synthetic", name="虚构陶艺地点", category="生活服务",
                   attrs={"source": "amap"})])
     monkeypatch.setattr(tools.sources, "amap_weather", lambda city, date=None: {"city": city, "weather": "晴"})

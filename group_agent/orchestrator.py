@@ -26,7 +26,7 @@ from .models import (
 )
 from .prompts import express as express_prompt
 from .prompts import planning, understanding
-from .tools import describe_tools, dispatch, load_places
+from .tools import begin_run, describe_tools, dispatch, end_run, load_places
 from .verifier import PRICE_KEY, verify
 
 # 超过这么多步还没给出方案，就放弃。
@@ -91,6 +91,11 @@ def format_state(state: GroupState) -> str:
         lines.append("查到的其他信息（不是候选，但排方案时要用）：")
         for key, value in state.facts.items():
             lines.append(f"  - {key} -> {json.dumps(value, ensure_ascii=False)}")
+
+    if state.tool_failures:
+        lines.append("工具失败过（换参数再试，不要重复同样的调用）：")
+        for item in state.tool_failures:
+            lines.append("  - " + item)
 
     if state.rejections:
         lines.append("被打回过的原因（不要重复同样的方案）：")
@@ -321,7 +326,7 @@ def to_final(
     )
 
 
-def run(
+def _run(
     chat: ChatLog,
     understand_fn: Callable[[ChatLog], GroupState] | None = None,
     plan_fn: Callable[[GroupState], PlannerDecision] | None = None,
@@ -358,10 +363,26 @@ def run(
 
         observation = dispatch(decision.action)
         if not observation.ok:
-            state.rejections.append(
+            # 工具失败不等于方案被否：单独记一条，不消耗 MAX_REJECTIONS 的次数。
+            # 否则网络抖三次，系统就会说“这事办不到”。
+            state.tool_failures.append(
                 f"{observation.tool} 失败({observation.error.kind})：{observation.error.message}"
             )
             continue
         remember(state, decision.action, observation.data)
 
     raise RuntimeError(f"超过 {MAX_STEPS} 步还没出方案")
+
+
+def run(
+    chat: ChatLog,
+    understand_fn: Callable[[ChatLog], GroupState] | None = None,
+    plan_fn: Callable[[GroupState], PlannerDecision] | None = None,
+    express_fn: Callable[[GroupState, FinalDraft, VerificationResult], str] | None = None,
+) -> FinalPlan:
+    """对外入口：整轮期间启用工具记忆，结束就关掉。"""
+    begin_run()
+    try:
+        return _run(chat, understand_fn, plan_fn, express_fn)
+    finally:
+        end_run()

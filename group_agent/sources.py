@@ -106,6 +106,7 @@ def amap_places(
     key: str | None = None,
     transport: Transport | None = None,
     limit: int = 5,
+    classify=None,
 ) -> list[Candidate]:
     """按关键词查地点，翻译成 Candidate。
 
@@ -126,7 +127,21 @@ def amap_places(
     if not pois:
         raise SourceError("not_found", f"在 {city} 查不到「{keyword}」")
 
-    options = [option for poi in pois if (option := adapters.amap_poi(poi)) is not None]
+    # 类型串先交给分类器（有模型用模型，没有就退回关键词表），再翻译成 Candidate
+    mapping = {}
+    if classify is not None:
+        mapping = classify([adapters.text(poi.get("type")) for poi in pois])
+
+    options = [
+        option
+        for poi in pois
+        if (
+            option := adapters.amap_poi(
+                poi, mapping.get(adapters.text(poi.get("type")))
+            )
+        )
+        is not None
+    ]
     if not options:
         raise SourceError("not_found", f"在 {city} 查到的「{keyword}」都缺名字或编号")
     return options[:limit]

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .ingest import load_chat
 from .minutes import write_minutes
+from . import tools
 from .orchestrator import run, understand
 
 
@@ -35,6 +36,7 @@ def main() -> None:
         payload["minutes"] = None
 
     print(json.dumps(payload, ensure_ascii=False, indent=2))
+    print(f"[工具] {json.dumps(tools.call_stats(), ensure_ascii=False)}", file=sys.stderr)
 
 
 if __name__ == "__main__":
