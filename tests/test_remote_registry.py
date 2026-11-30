@@ -75,3 +75,17 @@ def test_value_error_from_a_tool_is_bad_args(monkeypatch):
     monkeypatch.setitem(tools.TOOLS, "clumsy", clumsy)
     observation = dispatch(ActionRequest(tool="clumsy"))
     assert observation.error.kind == "bad_args"
+
+
+def test_remote_pool_is_cleared_between_runs():
+    """上一轮查到的远程候选，不该出现在下一轮的索引里。"""
+    tools.begin_run()
+    tools.remember_remote([make_remote()])
+    assert "amap-x1" in tools.places_by_id()
+    tools.end_run()
+
+    tools.begin_run()
+    try:
+        assert "amap-x1" not in tools.places_by_id()
+    finally:
+        tools.end_run()
