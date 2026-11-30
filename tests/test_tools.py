@@ -43,6 +43,11 @@ def ids(options: list[Candidate]) -> list[str]:
     return [option.place_id for option in options]
 
 
+def matching(predicate) -> list[str]:
+    """从 fixtures 现算期望值，别把 p001/p002 写死在断言里。"""
+    return [option.place_id for option in load_places() if predicate(option)]
+
+
 # 每个工具一份能跑通的参数，下面几个“全量”测试都用它。
 CALLS: dict[str, dict] = {
     "catalog": {},
