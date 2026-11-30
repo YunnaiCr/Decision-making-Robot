@@ -422,3 +422,45 @@ def test_check_open_without_window_is_unavailable(monkeypatch):
     assert data["open"] is False
     assert data["window"] is None
     assert "不可用" in data["reason"]
+
+
+def test_retryable_tool_error_is_retried_once(monkeypatch):
+    calls: list[int] = []
+
+    def flaky(**kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ToolError("upstream", "抖了一下", retryable=True)
+        return []
+
+    monkeypatch.setitem(TOOLS, "flaky", flaky)
+    observation = dispatch(ActionRequest(tool="flaky"))
+    assert observation.ok is True
+    assert len(calls) == 2
+
+
+def test_non_retryable_error_is_not_retried(monkeypatch):
+    calls: list[int] = []
+
+    def strict(**kwargs):
+        calls.append(1)
+        raise ToolError("bad_args", "参数不对")
+
+    monkeypatch.setitem(TOOLS, "strict", strict)
+    observation = dispatch(ActionRequest(tool="strict"))
+    assert observation.error.kind == "bad_args"
+    assert len(calls) == 1
+
+
+def test_io_error_is_retried_then_reported(monkeypatch):
+    calls: list[int] = []
+
+    def io_fail(**kwargs):
+        calls.append(1)
+        raise OSError("读不到")
+
+    monkeypatch.setitem(TOOLS, "io_fail_twice", io_fail)
+    observation = dispatch(ActionRequest(tool="io_fail_twice"))
+    assert observation.error.kind == "upstream"
+    assert observation.error.retryable is True
+    assert len(calls) == 2

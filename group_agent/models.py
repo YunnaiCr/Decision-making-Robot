@@ -151,6 +151,7 @@ class GroupState(BaseModel):
     unknowns: list[str] = Field(default_factory=list)
     next_id: int = 1
     rejections: list[str] = Field(default_factory=list)
+    tool_failures: list[str] = Field(default_factory=list)
 
 
 class FinalPlan(BaseModel):

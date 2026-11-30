@@ -564,20 +564,27 @@ def dispatch(request: ActionRequest) -> Observation:
     except TypeError as exc:
         return _fail(request.tool, "bad_args", f"参数不对: {exc}")
 
-    try:
-        data = fn(**request.arguments)
-    except ToolError as exc:
-        return _fail(request.tool, exc.kind, exc.message, exc.retryable)
-    except ValidationError as exc:
-        return _fail(request.tool, "bad_args", str(exc))
-    except ValueError as exc:
-        # 参数转换失败（比如把 "五条" 当数量）：这是模型写错参数，不是代码坏了
-        return _fail(request.tool, "bad_args", f"参数不对: {exc}")
-    except (OSError, TimeoutError) as exc:
-        # 读不到 fixtures / 超时这类，换一次可能就好了。
-        return _fail(request.tool, "upstream", f"{type(exc).__name__}: {exc}", retryable=True)
-    except Exception as exc:
-        return _fail(request.tool, "internal", f"{type(exc).__name__}: {exc}")
+    for attempt in range(2):
+        try:
+            data = fn(**request.arguments)
+            break
+        except ToolError as exc:
+            # retryable 的错误换一次可能就好了；不可重试的直接返回
+            if exc.retryable and attempt == 0:
+                continue
+            return _fail(request.tool, exc.kind, exc.message, exc.retryable)
+        except ValidationError as exc:
+            return _fail(request.tool, "bad_args", str(exc))
+        except ValueError as exc:
+            # 参数转换失败（比如把 "五条" 当数量）：这是模型写错参数，不是代码坏了
+            return _fail(request.tool, "bad_args", f"参数不对: {exc}")
+        except (OSError, TimeoutError) as exc:
+            # 读不到 fixtures / 超时这类，重试一次再放弃
+            if attempt == 0:
+                continue
+            return _fail(request.tool, "upstream", f"{type(exc).__name__}: {exc}", retryable=True)
+        except Exception as exc:
+            return _fail(request.tool, "internal", f"{type(exc).__name__}: {exc}")
 
     if data is None:
         args = json.dumps(request.arguments, ensure_ascii=False)

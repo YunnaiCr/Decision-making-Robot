@@ -106,6 +106,23 @@ EXAMPLES: list[dict[str, Any]] = [
         },
     },
     {
+        "note": "提到吃什么或不吃什么，就说明这趟要吃饭",
+        "chat": ["01 小明：周六下午聚一下", "02 小王：想玩桌游",
+                 "03 小李：别吃火锅，上次吃伤了"],
+        "delta": {
+            "participants": ["小明", "小王", "小李"],
+            "add_constraints": [
+                {"kind": "activity", "id": "", "severity": "hard", "who": ["小王"],
+                 "evidence": "想玩桌游", "want": ["board_game"]},
+                {"kind": "activity", "id": "", "severity": "hard", "who": [],
+                 "evidence": "别吃火锅，上次吃伤了", "want": ["dinner"]},
+                {"kind": "diet", "id": "", "severity": "hard", "who": ["小李"],
+                 "evidence": "别吃火锅，上次吃伤了", "avoid": ["hotpot"]},
+            ],
+            "unknowns": [],
+        },
+    },
+    {
         "note": "二选一不等于两个活动都必做",
         "chat": ["01 小禾：唱歌或者电影，大家选一个吧", "02 阿青：我都行"],
         "delta": {"participants": ["小禾", "阿青"], "add_constraints": [],

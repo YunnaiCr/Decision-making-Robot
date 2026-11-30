@@ -92,6 +92,11 @@ def format_state(state: GroupState) -> str:
         for key, value in state.facts.items():
             lines.append(f"  - {key} -> {json.dumps(value, ensure_ascii=False)}")
 
+    if state.tool_failures:
+        lines.append("工具失败过（换参数再试，不要重复同样的调用）：")
+        for item in state.tool_failures:
+            lines.append("  - " + item)
+
     if state.rejections:
         lines.append("被打回过的原因（不要重复同样的方案）：")
         for r in state.rejections:
@@ -347,7 +352,9 @@ def run(
 
         observation = dispatch(decision.action)
         if not observation.ok:
-            state.rejections.append(
+            # 工具失败不等于方案被否：单独记一条，不消耗 MAX_REJECTIONS 的次数。
+            # 否则网络抖三次，系统就会说“这事办不到”。
+            state.tool_failures.append(
                 f"{observation.tool} 失败({observation.error.kind})：{observation.error.message}"
             )
             continue
