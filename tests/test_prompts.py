@@ -9,11 +9,22 @@ import pytest
 from group_agent import llm, orchestrator, tools
 from group_agent.minutes import Minutes, build_facts
 from group_agent.models import (
-    ActionRequest, ChatLog, FinalDraft, FinalPlan, GroupState, MessageOut,
+    ActionRequest, Candidate, ChatLog, FinalDraft, FinalPlan, GroupState, MessageOut,
     PlannerDecision, Slot, StateDelta,
 )
 from group_agent.prompts import express, minutes as minutes_prompt, planning, understanding, vocab
 from group_agent.verifier import PRICE_KEY, verify
+
+
+@pytest.fixture(autouse=True)
+def _isolated_remote_candidates(monkeypatch):
+    # Remote examples must not inherit candidates registered by another scenario.
+    monkeypatch.setattr(tools, "_remote", {})
+
+
+def _register_remote_candidates(state):
+    tools.remember_remote([option for group in state.found.values() for option in group
+                           if option.attrs.get("source") == "amap"])
 
 
 def _chat(example):
@@ -67,6 +78,36 @@ def test_activity_alternatives_are_not_conjunctive_constraints():
     assert any("二选一" in item for item in delta.unknowns)
 
 
+def test_activity_suggestion_and_diet_do_not_impose_dinner():
+    example = next(item for item in understanding.EXAMPLES if "不自动确认" in item["note"])
+    delta = StateDelta.model_validate(example["delta"])
+    activities = [constraint for constraint in delta.add_constraints if constraint.kind == "activity"]
+    assert len(activities) == 1
+    assert activities[0].want == ["board_game"] and activities[0].severity == "soft"
+    diet = next(constraint for constraint in delta.add_constraints if constraint.kind == "diet")
+    assert diet.avoid == ["hotpot"] and diet.severity == "hard"
+    assert any("用餐" in item and "未确认" in item for item in delta.unknowns)
+
+
+def test_novel_attributes_remain_grounded_natural_language():
+    example = next(item for item in understanding.EXAMPLES if "陌生属性" in item["note"])
+    delta = StateDelta.model_validate(example["delta"])
+    assert delta.add_constraints == []
+    assert any("阿青的硬要求" in item and "必须不用搬车上楼" in item for item in delta.unknowns)
+    assert any("小禾的偏好" in item and "灯光柔和些最好" in item for item in delta.unknowns)
+    assert all(not re.search(r"\d", item) for item in delta.unknowns)
+
+
+def test_current_chat_correction_replaces_old_requirements():
+    example = next(item for item in understanding.EXAMPLES if "已撤回要求" in item["note"])
+    delta = StateDelta.model_validate(example["delta"])
+    budget = next(constraint for constraint in delta.add_constraints if constraint.kind == "budget")
+    assert budget.per_person_max == 150 and budget.severity == "hard"
+    assert budget.evidence in _chat(example).messages[-1].text
+    assert all("包间" not in item for item in delta.unknowns)
+    assert any("偏好" in item and "安静些就行" in item for item in delta.unknowns)
+
+
 def test_allergy_label_preserves_the_food_not_a_similar_food():
     delta = StateDelta.model_validate(understanding.EXAMPLES[0]["delta"])
     diet = next(constraint for constraint in delta.add_constraints if constraint.kind == "diet")
@@ -105,9 +146,10 @@ def test_example_tool_requests_run_offline(example, monkeypatch):
     from group_agent.models import Candidate
 
     monkeypatch.setattr(tools.sources, "amap_places", lambda keyword, city, limit=5, classify=None: [
-        Candidate(place_id="amap-synthetic", name="虚构陶艺地点", category="生活服务",
+        Candidate(place_id="amap-synthetic", name="虚构陶艺地点", category="pottery_studio",
                   attrs={"source": "amap"})])
     monkeypatch.setattr(tools.sources, "amap_weather", lambda city, date=None: {"city": city, "weather": "晴"})
+    _register_remote_candidates(GroupState.model_validate(example["state"]))
     action = ActionRequest.model_validate(example["decision"]["action"])
     observation = tools.dispatch(action)
     assert observation.ok, observation.error
@@ -115,8 +157,9 @@ def test_example_tool_requests_run_offline(example, monkeypatch):
 
 
 @pytest.mark.parametrize("example", planning.EXAMPLES, ids=lambda example: example["case"])
-def test_planning_example_data_matches_local_tool_evidence(example):
+def test_planning_example_data_matches_available_tool_evidence(example):
     state = GroupState.model_validate(example["state"])
+    _register_remote_candidates(state)
     actual_options = tools.places_by_id()
     for group in state.found.values():
         for option in group:
@@ -126,6 +169,32 @@ def test_planning_example_data_matches_local_tool_evidence(example):
         observation = tools.dispatch(ActionRequest(tool=tool, arguments=json.loads(arguments)))
         assert observation.ok, observation.error
         assert observation.data == expected
+
+
+@pytest.mark.parametrize("case", ["remote_filter", "remote_cost"])
+def test_remote_planning_examples_reuse_registered_quotes(case):
+    example = _scenario(case)
+    state = GroupState.model_validate(example["state"])
+    _register_remote_candidates(state)
+    action = ActionRequest.model_validate(example["decision"]["action"])
+    observation = tools.dispatch(action)
+    assert observation.ok, observation.error
+    if case == "remote_filter":
+        assert [option.place_id for option in observation.data] == ["amap-synthetic-pottery"]
+    else:
+        assert observation.data == {"per_person": 80, "total": 160, "headcount": 2, "missing": []}
+
+
+def test_tag_conflict_example_preserves_the_prohibition_and_changes_search():
+    example = _scenario("tag_conflict")
+    state = GroupState.model_validate(example["state"])
+    decision = PlannerDecision.model_validate(example["decision"])
+    option = next(iter(state.found.values()))[0]
+    assert "火锅" in option.name and "hotpot" not in option.tags
+    assert state.constraints[0].severity == "hard" and state.constraints[0].avoid == ["hotpot"]
+    assert decision.kind == "act" and decision.draft is None
+    assert decision.action.tool == "search_remote"
+    assert decision.action.arguments == {"keyword": "家常菜馆", "city": "北京"}
 
 
 def test_final_example_is_grounded_and_has_valid_schedule():
@@ -244,7 +313,77 @@ def test_expression_examples_match_runtime_facts_and_pass_existing_lint(example)
     if facts["date"] is None:
         assert "日期还没定" in example["message"]
     for detail in facts["unverified"]:
-        assert detail in example["message"]
+        if "peanut" in detail:
+            # A user-facing reminder can translate technical diagnostics instead of copying them.
+            assert "花生" in example["message"] and "未核实" in example["message"]
+        else:
+            assert detail in example["message"]
+
+
+def test_unknown_allergen_reaches_final_message_without_changing_core(monkeypatch):
+    example = _scenario("peanut_advice")
+    state = GroupState.model_validate(example["state"])
+    expected = express.EXAMPLES[-1]
+    seen = []
+
+    def complete(system, user, schema):
+        seen.append(user)
+        assert system == express.SYSTEM
+        assert "没有任何候选标注 peanut，没法判定" in user
+        assert "可以给与需求相关的建议" in system
+        return llm.LLMResult(data={"message": expected["message"]}, tokens=0, ms=0)
+
+    monkeypatch.setattr(llm, "complete_json", complete)
+    result = orchestrator.run(
+        ChatLog(chat_id="synthetic-peanut"), understand_fn=lambda chat: state,
+        plan_fn=lambda current: PlannerDecision.model_validate(copy.deepcopy(example["decision"])),
+    )
+    assert result.status == "ok"  # existing status means no known violation, not confirmed safety
+    assert result.message == expected["message"]
+    assert "待确认" in result.message and "未核实" in result.message and "建议" in result.message
+    assert "已确认安全" not in result.message and "放心吃" not in result.message
+    assert result.total_cost == 88
+    assert len(seen) == 1
+    assert state.constraints[0].severity == "hard"
+
+
+def test_forecast_example_preserves_requested_date(monkeypatch):
+    from pathlib import Path
+
+    fixture_dir = Path(__file__).resolve().parents[1] / "fixtures/remote"
+    fixture_path = fixture_dir / "amap_weather_forecast.json"
+    if not fixture_path.is_file():
+        fixture_path = fixture_dir / "amap_weather.json"  # legacy combined sample
+    payload = json.loads(fixture_path.read_text(encoding="utf-8"))
+    seen = []
+    actual_source = tools.sources.amap_weather
+
+    def weather(city, date=None):
+        return actual_source(city, date, key="test-key", transport=lambda url: seen.append(url) or payload)
+
+    monkeypatch.setattr(tools.sources, "amap_weather", weather)
+    request = copy.deepcopy(_scenario("forecast")["decision"]["action"])
+    # Use a recorded date: fixture updates can change the forecast coverage.
+    request["arguments"]["date"] = payload["forecasts"][0]["casts"][-1]["date"]
+    action = ActionRequest.model_validate(request)
+    observation = tools.dispatch(action)
+    assert observation.ok
+    assert observation.data["kind"] == "forecast"
+    assert observation.data["date"] == action.arguments["date"]
+    assert "extensions=all" in seen[0]
+
+
+@pytest.mark.parametrize("message", [
+    "人均249，总共83。",
+    "凌晨三点开始，晚上九点结束。",
+    "已经确认不含花生，放心吃。",
+])
+def test_documented_lint_blind_spots_are_not_semantic_approval(message):
+    # Characterization of limits only: these are unacceptable outputs, despite an empty lint result.
+    # Replace this test when a future semantic checker deliberately addresses these cases.
+    facts = {"participants": ["a", "b", "c"], "per_person": 83, "total_cost": 249,
+             "slots": [{"start": "15:00", "end": "17:00"}]}
+    assert express.lint_message(facts, message) == []
 
 
 def test_lint_catches_invented_number():
