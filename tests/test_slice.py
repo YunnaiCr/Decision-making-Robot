@@ -347,3 +347,30 @@ def test_known_tags_come_from_the_whole_pool_not_this_plan():
 
     world = {tag for place in PLACES.values() for tag in place.tags}
     assert verify(constraints, draft, only_the_noodle_shop, known_tags=world).undecided == []
+
+
+def test_open_questions_reach_the_expression_prompt(monkeypatch):
+    """群里提过但没有约束类型的要求，必须出现在表达层的输入里。"""
+    from group_agent import llm, orchestrator
+
+    state = GroupState(
+        goal="周六下午聚一下",
+        participants=["小明", "小王", "阿青"],
+        unknowns=[
+            "阿青的硬要求：推婴儿车进出时必须不用搬车上楼",
+            "具体哪天去还没定",
+        ],
+    )
+    draft = FinalDraft(participants=list(state.participants), slots=two_slots())
+    result = verify([], draft, PLACES)
+    seen = {}
+
+    def fake_complete(system, user, schema, **kwargs):
+        seen.update(user=user)
+        return llm.LLMResult(data={"message": "先按这个来"}, tokens=0, ms=0)
+
+    monkeypatch.setattr(llm, "complete_json", fake_complete)
+    orchestrator.express(state, draft, result)
+
+    assert "推婴儿车进出时必须不用搬车上楼" in seen["user"]
+    assert "open_questions" in seen["user"]
