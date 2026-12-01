@@ -20,7 +20,9 @@ def load(name: str) -> dict:
 
 
 PLACES = load("amap_places.json")
-WEATHER = load("amap_weather.json")
+# 真实接口一次只给一块：base 给 lives，all 给 forecasts。测试数据也必须这样。
+LIVE = load("amap_weather_live.json")
+FORECAST = load("amap_weather_forecast.json")
 
 
 def test_text_handles_gaode_empty_arrays():
@@ -60,6 +62,13 @@ def test_price_parsing():
     assert adapters.price_of({"biz_ext": {"cost": ""}}) is None
     assert adapters.price_of({"biz_ext": {"cost": "免费"}}) is None
     assert adapters.price_of({}) is None
+
+
+def test_score_parsing():
+    assert adapters.score_of({"biz_ext": {"rating": "4.5"}}) == 4.5
+    assert adapters.score_of({"biz_ext": {"rating": []}}) is None
+    assert adapters.score_of({"biz_ext": {"rating": "9.9"}}) is None
+    assert adapters.score_of({}) is None
 
 
 def test_hours_parsing():
@@ -106,15 +115,15 @@ def test_poi_without_name_is_skipped():
 
 
 def test_weather_live_when_no_date():
-    fact = adapters.amap_weather_fact(WEATHER)
+    fact = adapters.amap_weather_fact(LIVE)
     assert fact["kind"] == "live"
     assert fact["weather"] == "晴"
-    assert fact["temperature"] == 12  # 字符串转成数字
-    assert fact["humidity"] == 40
+    assert fact["temperature"] == 3  # 字符串转成数字
+    assert fact["humidity"] == 21
 
 
 def test_weather_forecast_by_date():
-    fact = adapters.amap_weather_fact(WEATHER, "2026-11-18")
+    fact = adapters.amap_weather_fact(FORECAST, "2026-11-22")
     assert fact["kind"] == "forecast"
     assert fact["weather"] == "小雨"
     assert fact["temp_high"] == 9
@@ -125,6 +134,20 @@ def test_weather_forecast_by_date():
 def test_weather_out_of_range_says_not_found():
     """预报只覆盖三天，问下周就必须说查不到，不能拿今天的糊弄。"""
     with pytest.raises(SourceError) as caught:
-        adapters.amap_weather_fact(WEATHER, "2026-12-01")
+        adapters.amap_weather_fact(FORECAST, "2026-12-01")
     assert caught.value.kind == "not_found"
     assert "2026-12-01" in caught.value.message
+
+
+def test_live_payload_cannot_answer_a_dated_question():
+    """真实接口里 base 只给 lives，问日期就应该说查不到。"""
+    with pytest.raises(SourceError) as caught:
+        adapters.amap_weather_fact(LIVE, "2026-11-21")
+    assert caught.value.kind == "not_found"
+
+
+def test_forecast_payload_cannot_answer_live():
+    """反过来，all 只给 forecasts，没有 lives 也要明说。"""
+    with pytest.raises(SourceError) as caught:
+        adapters.amap_weather_fact(FORECAST)
+    assert caught.value.kind == "not_found"

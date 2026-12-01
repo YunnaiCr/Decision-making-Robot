@@ -93,6 +93,18 @@ def price_of(poi: dict[str, Any]) -> int | None:
     return int(value) if value >= 0 else None
 
 
+def score_of(poi: dict[str, Any]) -> float | None:
+    """评分。高德给的是 "4.5" 这种字符串，越界或解析不了就当没有。"""
+    raw = (poi.get("biz_ext") or {}).get("rating")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if 0 <= value <= 5 else None
+
+
 def hours_of(poi: dict[str, Any]) -> tuple[int, int] | None:
     """营业时段。只认 "10:00-22:00"，跨天的（22:00-02:00）表示不了，返回 None。"""
     raw = text((poi.get("biz_ext") or {}).get("open_time"))
@@ -114,8 +126,11 @@ def option_id(poi_id: str) -> str:
     return f"amap-{cleaned}" if cleaned else ""
 
 
-def amap_poi(poi: dict[str, Any]) -> Candidate | None:
-    """一条高德 POI -> Candidate。缺名字或编号就返回 None（跳过这条）。"""
+def amap_poi(poi: dict[str, Any], classification: dict | None = None) -> Candidate | None:
+    """一条高德 POI -> Candidate。缺名字或编号就返回 None（跳过这条）。
+
+    classification 是分类器给的结果（category / tags）；没给就退回关键词表。
+    """
     name = clean(poi.get("name"), 60)
     place_id = option_id(text(poi.get("id")))
     if not name or not place_id:
@@ -123,6 +138,13 @@ def amap_poi(poi: dict[str, Any]) -> Candidate | None:
 
     type_text = text(poi.get("type"))
     window = hours_of(poi)
+
+    if classification:
+        category = classification.get("category") or category_of(type_text)
+        tags = list(classification.get("tags") or tags_of(type_text))
+    else:
+        category = category_of(type_text)
+        tags = tags_of(type_text)
 
     attrs: dict[str, Any] = {"source": "amap", "source_id": text(poi.get("id"))}
     address = clean(poi.get("address"), 120)
@@ -138,11 +160,12 @@ def amap_poi(poi: dict[str, Any]) -> Candidate | None:
     return Candidate(
         place_id=place_id,
         name=name,
-        category=category_of(type_text),
-        tags=tags_of(type_text),
+        category=category,
+        tags=tags,
         price_per_person=price_of(poi),
         open_min=window[0] if window else None,
         close_min=window[1] if window else None,
+        score=score_of(poi),
         attrs=attrs,
     )
 

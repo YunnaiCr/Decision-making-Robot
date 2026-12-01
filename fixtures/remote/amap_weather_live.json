@@ -1,0 +1,19 @@
+{
+  "status": "1",
+  "info": "OK",
+  "infocode": "10000",
+  "count": "1",
+  "lives": [
+    {
+      "province": "北京",
+      "city": "北京市",
+      "adcode": "110000",
+      "weather": "晴",
+      "temperature": "3",
+      "winddirection": "东北",
+      "windpower": "7",
+      "humidity": "21",
+      "reporttime": "2026-11-20 20:09:02"
+    }
+  ]
+}

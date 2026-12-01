@@ -9,11 +9,22 @@ import pytest
 from group_agent import llm, orchestrator, tools
 from group_agent.minutes import Minutes, build_facts
 from group_agent.models import (
-    ActionRequest, ChatLog, FinalDraft, FinalPlan, GroupState, MessageOut,
+    ActionRequest, Candidate, ChatLog, FinalDraft, FinalPlan, GroupState, MessageOut,
     PlannerDecision, Slot, StateDelta,
 )
 from group_agent.prompts import express, minutes as minutes_prompt, planning, understanding, vocab
 from group_agent.verifier import PRICE_KEY, verify
+
+
+@pytest.fixture(autouse=True)
+def _isolated_remote_candidates(monkeypatch):
+    # Remote examples must not inherit candidates registered by another scenario.
+    monkeypatch.setattr(tools, "_remote", {})
+
+
+def _register_remote_candidates(state):
+    tools.remember_remote([option for group in state.found.values() for option in group
+                           if option.attrs.get("source") == "amap"])
 
 
 def _chat(example):
@@ -60,9 +71,41 @@ def test_new_activity_and_numeric_preference_are_preserved():
 
 
 def test_activity_alternatives_are_not_conjunctive_constraints():
-    delta = StateDelta.model_validate(understanding.EXAMPLES[3]["delta"])
+    # 按 note 找示例，不按索引：以后加示例不会把这条测试打挂
+    example = next(item for item in understanding.EXAMPLES if "二选一" in item["note"])
+    delta = StateDelta.model_validate(example["delta"])
     assert delta.add_constraints == []
     assert any("二选一" in item for item in delta.unknowns)
+
+
+def test_activity_suggestion_and_diet_do_not_impose_dinner():
+    example = next(item for item in understanding.EXAMPLES if "不自动确认" in item["note"])
+    delta = StateDelta.model_validate(example["delta"])
+    activities = [constraint for constraint in delta.add_constraints if constraint.kind == "activity"]
+    assert len(activities) == 1
+    assert activities[0].want == ["board_game"] and activities[0].severity == "soft"
+    diet = next(constraint for constraint in delta.add_constraints if constraint.kind == "diet")
+    assert diet.avoid == ["hotpot"] and diet.severity == "hard"
+    assert any("用餐" in item and "未确认" in item for item in delta.unknowns)
+
+
+def test_novel_attributes_remain_grounded_natural_language():
+    example = next(item for item in understanding.EXAMPLES if "陌生属性" in item["note"])
+    delta = StateDelta.model_validate(example["delta"])
+    assert delta.add_constraints == []
+    assert any("阿青的硬要求" in item and "必须不用搬车上楼" in item for item in delta.unknowns)
+    assert any("小禾的偏好" in item and "灯光柔和些最好" in item for item in delta.unknowns)
+    assert all(not re.search(r"\d", item) for item in delta.unknowns)
+
+
+def test_current_chat_correction_replaces_old_requirements():
+    example = next(item for item in understanding.EXAMPLES if "已撤回要求" in item["note"])
+    delta = StateDelta.model_validate(example["delta"])
+    budget = next(constraint for constraint in delta.add_constraints if constraint.kind == "budget")
+    assert budget.per_person_max == 150 and budget.severity == "hard"
+    assert budget.evidence in _chat(example).messages[-1].text
+    assert all("包间" not in item for item in delta.unknowns)
+    assert any("偏好" in item and "安静些就行" in item for item in delta.unknowns)
 
 
 def test_allergy_label_preserves_the_food_not_a_similar_food():
@@ -102,10 +145,11 @@ def test_example_tool_requests_run_offline(example, monkeypatch):
     # External examples use injected fake sources, never credentials or a live network.
     from group_agent.models import Candidate
 
-    monkeypatch.setattr(tools.sources, "amap_places", lambda keyword, city, limit=5: [
-        Candidate(place_id="amap-synthetic", name="虚构陶艺地点", category="生活服务",
+    monkeypatch.setattr(tools.sources, "amap_places", lambda keyword, city, limit=5, classify=None: [
+        Candidate(place_id="amap-synthetic", name="虚构陶艺地点", category="pottery_studio",
                   attrs={"source": "amap"})])
     monkeypatch.setattr(tools.sources, "amap_weather", lambda city, date=None: {"city": city, "weather": "晴"})
+    _register_remote_candidates(GroupState.model_validate(example["state"]))
     action = ActionRequest.model_validate(example["decision"]["action"])
     observation = tools.dispatch(action)
     assert observation.ok, observation.error
@@ -113,8 +157,9 @@ def test_example_tool_requests_run_offline(example, monkeypatch):
 
 
 @pytest.mark.parametrize("example", planning.EXAMPLES, ids=lambda example: example["case"])
-def test_planning_example_data_matches_local_tool_evidence(example):
+def test_planning_example_data_matches_available_tool_evidence(example):
     state = GroupState.model_validate(example["state"])
+    _register_remote_candidates(state)
     actual_options = tools.places_by_id()
     for group in state.found.values():
         for option in group:
@@ -124,6 +169,32 @@ def test_planning_example_data_matches_local_tool_evidence(example):
         observation = tools.dispatch(ActionRequest(tool=tool, arguments=json.loads(arguments)))
         assert observation.ok, observation.error
         assert observation.data == expected
+
+
+@pytest.mark.parametrize("case", ["remote_filter", "remote_cost"])
+def test_remote_planning_examples_reuse_registered_quotes(case):
+    example = _scenario(case)
+    state = GroupState.model_validate(example["state"])
+    _register_remote_candidates(state)
+    action = ActionRequest.model_validate(example["decision"]["action"])
+    observation = tools.dispatch(action)
+    assert observation.ok, observation.error
+    if case == "remote_filter":
+        assert [option.place_id for option in observation.data] == ["amap-synthetic-pottery"]
+    else:
+        assert observation.data == {"per_person": 80, "total": 160, "headcount": 2, "missing": []}
+
+
+def test_tag_conflict_example_preserves_the_prohibition_and_changes_search():
+    example = _scenario("tag_conflict")
+    state = GroupState.model_validate(example["state"])
+    decision = PlannerDecision.model_validate(example["decision"])
+    option = next(iter(state.found.values()))[0]
+    assert "火锅" in option.name and "hotpot" not in option.tags
+    assert state.constraints[0].severity == "hard" and state.constraints[0].avoid == ["hotpot"]
+    assert decision.kind == "act" and decision.draft is None
+    assert decision.action.tool == "search_remote"
+    assert decision.action.arguments == {"keyword": "家常菜馆", "city": "北京"}
 
 
 def test_final_example_is_grounded_and_has_valid_schedule():
