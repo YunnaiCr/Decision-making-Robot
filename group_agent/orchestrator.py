@@ -256,6 +256,9 @@ def express(state: GroupState, draft: FinalDraft, result: VerificationResult) ->
     """
     facts = plan_facts(state, draft)
     facts["unverified"] = [v.detail for v in result.undecided]
+    # 群里提过、但没有对应约束类型的要求只活在 unknowns 里。
+    # 不传过去，表达层根本不知道有这回事，最终消息里必然消失。
+    facts["open_questions"] = list(state.unknowns)
     head = express_prompt.RULES + chr(10) + chr(10) + json.dumps(facts, ensure_ascii=False, indent=2)
     schema = MessageOut.model_json_schema()
     problems: list[str] = []

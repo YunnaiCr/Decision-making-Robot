@@ -565,6 +565,8 @@ def begin_run() -> None:
     global _MEMO_ENABLED
     _MEMO.clear()
     _CALLS.clear()
+    # 上一轮查到的远程候选属于那个群聊，不该出现在这一轮的索引里
+    _remote.clear()
     _MEMO_ENABLED = True
 
 
