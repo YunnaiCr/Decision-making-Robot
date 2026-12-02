@@ -61,8 +61,8 @@ CASES = [
     # 事实类
     ("营业判断", ActionRequest(
         tool="check_open", arguments={"option_id": "p003", "start_min": 1200, "end_min": 1260}), True),
-    ("路上时间", ActionRequest(
-        tool="travel_time", arguments={"from_option_id": "p001", "to_option_id": "p003"}), True),
+    ("两点距离", ActionRequest(
+        tool="distance", arguments={"from_option_id": "p001", "to_option_id": "p003"}), True),
     ("预算试算", ActionRequest(
         tool="estimate_cost", arguments={"option_ids": ["p001", "p003"], "headcount": 3}), True),
     ("预算试算缺价", ActionRequest(

@@ -213,7 +213,7 @@ def test_final_example_is_grounded_and_has_valid_schedule():
             assert len(draft.participants) <= option.attrs["max_people"]
         if index:
             previous = draft.slots[index - 1]
-            travel = tools.travel_time(previous.place_id, slot.place_id)["minutes"]
+            travel = tools.distance(previous.place_id, slot.place_id, prefer="measured")["minutes"]
             assert slot.start_min - previous.end_min >= travel
     facts = orchestrator.plan_facts(state, draft)
     assert facts["per_person"] == 83 and facts["total_cost"] == 249

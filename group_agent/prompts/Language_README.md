@@ -56,7 +56,7 @@ AI 根据上下文自主归纳语义，不必先穷举所有属性。现有类�
 | get_option / filter_options / rank_options / estimate_cost | 本地候选及本轮已登记的远程候选；只使用已有资料 |
 | check_open | 本地或已登记远程候选的营业窗口计算，不是商家实时确认 |
 | alternatives | 可读取远程起点，但仅在本地池中找同品类替代 |
-| travel_time / nearby_options | 没有接入远程地图路程；同一地点的零路程不能推广到其他组合 |
+| distance / nearby_options | 没有接入远程地图路程；同一地点的零路程不能推广到其他组合 |
 
 ## 表达与纪要
 

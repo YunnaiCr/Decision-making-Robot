@@ -17,6 +17,7 @@ category 不做枚举，属性差异放 Candidate.attrs，所以加一类新东�
 - 加一个工具：写函数 -> 加进 TOOLS -> 加一条 ToolSpec。提示词会自动跟着变。
 """
 
+import datetime
 import inspect
 import json
 import time
@@ -26,8 +27,16 @@ from typing import Any, Callable
 
 from pydantic import ValidationError
 
-from . import classify, sources
-from .models import ActionRequest, Candidate, ErrorInfo, Observation
+from . import classify, geo, sources
+from .models import (
+    ActionRequest,
+    Candidate,
+    ErrorInfo,
+    FinalDraft,
+    GroupState,
+    Observation,
+)
+from .verifier import verify
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 
@@ -44,6 +53,20 @@ _travel: dict[tuple[str, str], int] | None = None
 # 都要能按编号找到，所以单独存一份，查询时和 fixtures 合并。
 _remote: dict[str, Candidate] = {}
 MAX_REMOTE = 200
+
+# 当前这一轮的状态。只有 check_plan 用得到——它要拿约束去跑校验器。
+_state: GroupState | None = None
+
+
+def set_state(state: GroupState) -> None:
+    """主循环把状态挂上来，让 check_plan 能看到约束。"""
+    global _state
+    _state = state
+
+
+def clear_state() -> None:
+    global _state
+    _state = None
 
 
 class ToolError(Exception):
@@ -334,20 +357,18 @@ def nearby_options(
     """从某个候选出发、路上不超过 max_travel_min 分钟的候选，按远近排序。"""
     if from_option_id not in places_by_id():
         raise ToolError("not_found", f"没有这个候选: {from_option_id}")
-    if from_option_id not in {option.place_id for option in load_places()}:
-        # 远程候选没有路程数据，宁可明说，也不要悄悄返回空列表
-        raise ToolError("not_found", f"{from_option_id} 是远程候选，没有路程数据")
     max_travel_min = _as_int(max_travel_min, "max_travel_min", minimum=0)
 
     filters = _collect(tags, avoid_tags, attrs, max_price, open_from, open_to, None, min_score)
-    table = load_travel()
+    origin = places_by_id()[from_option_id]
+    # 候选池 = 本地 + 本次会话查回来的远程候选
     reachable: list[tuple[int, Candidate]] = []
-    for option in load_places():
+    for option in list(load_places()) + list(_remote.values()):
         if option.place_id == from_option_id:
             continue
         if category is not None and option.category != category:
             continue
-        minutes = table.get((from_option_id, option.place_id))
+        minutes, _ = _leg_minutes(origin, option)
         if minutes is None or minutes > max_travel_min:
             continue
         if not _match(option, filters):
@@ -356,6 +377,169 @@ def nearby_options(
 
     reachable.sort(key=lambda pair: pair[0])
     return [option for minutes, option in reachable]
+
+
+def _leg_minutes(origin: Candidate, target: Candidate, mode: str = "car") -> tuple[int | None, str]:
+    """两点之间要多久：坐标能算就用坐标，否则查实测表。返回 (分钟, 来源)。"""
+    start = geo.parse_location(origin.attrs.get("location"))
+    end = geo.parse_location(target.attrs.get("location"))
+    if start and end:
+        km = geo.haversine_km(start, end)
+        return geo.minutes_for(km, mode), "coords"
+
+    measured = load_travel().get((origin.place_id, target.place_id))
+    if measured is not None:
+        return measured, "fixture"
+
+    return None, "none"
+
+
+def distance(
+    from_option_id: str,
+    to_option_id: str,
+    mode: str = "car",
+    prefer: str = "auto",
+) -> dict[str, Any]:
+    """两点之间的距离和所需时间。
+
+    prefer="auto"：有坐标就按坐标算，没有退实测表；
+    prefer="measured"：先查实测表，没有再用坐标。
+    """
+    if mode not in geo.SPEEDS:
+        raise ToolError("bad_args", f"mode 只能是 {' / '.join(geo.SPEEDS)}，收到 {mode!r}")
+    if prefer not in {"auto", "measured"}:
+        raise ToolError("bad_args", f"prefer 只能是 auto / measured，收到 {prefer!r}")
+
+    index = places_by_id()
+    for option_id in (from_option_id, to_option_id):
+        if option_id not in index:
+            raise ToolError("not_found", f"没有这个候选: {option_id}")
+
+    origin = index[from_option_id]
+    target = index[to_option_id]
+    if origin.place_id == target.place_id:
+        return {
+            "from": origin.place_id,
+            "to": target.place_id,
+            "km": 0.0,
+            "minutes": 0,
+            "mode": mode,
+            "source": "same",
+        }
+
+    measured = load_travel().get((origin.place_id, target.place_id))
+    start = geo.parse_location(origin.attrs.get("location"))
+    end = geo.parse_location(target.attrs.get("location"))
+
+    if prefer == "measured" and measured is not None:
+        return {
+            "from": origin.place_id,
+            "to": target.place_id,
+            "km": None,
+            "minutes": measured,
+            "mode": mode,
+            "source": "fixture",
+        }
+
+    if start and end:
+        km = geo.haversine_km(start, end)
+        return {
+            "from": origin.place_id,
+            "to": target.place_id,
+            "km": km,
+            "minutes": geo.minutes_for(km, mode),
+            "mode": mode,
+            "source": "coords",
+        }
+
+    if measured is not None:
+        return {
+            "from": origin.place_id,
+            "to": target.place_id,
+            "km": None,
+            "minutes": measured,
+            "mode": mode,
+            "source": "fixture",
+        }
+
+    raise ToolError(
+        "not_found", f"{origin.place_id} → {target.place_id} 既没有坐标也没有实测路程"
+    )
+
+
+def calendar(days: int = 7) -> dict[str, Any]:
+    """今天是几号、星期几，以及往后几天的日期。用来把“周六”落成具体日期。"""
+    days = _as_int(days, "days", minimum=1, maximum=30)
+    today = datetime.date.today()
+    names = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+    rows = []
+    for offset in range(days):
+        day = today + datetime.timedelta(days=offset)
+        rows.append(
+            {
+                "date": day.isoformat(),
+                "weekday": names[day.weekday()],
+                "weekend": day.weekday() >= 5,
+            }
+        )
+    return {
+        "today": today.isoformat(),
+        "today_weekday": names[today.weekday()],
+        "days": rows,
+    }
+
+
+_DURATION_BY_CATEGORY = {
+    "board_game": 120,
+    "restaurant": 90,
+    "movie": 120,
+    "park": 60,
+    "museum": 90,
+    "ktv": 120,
+    "ski": 180,
+}
+
+
+def duration_of(option_id: str) -> dict[str, Any]:
+    """这个候选大概要花多久。有 duration_min 就用它，没有按品类给个常见值。"""
+    option = places_by_id().get(option_id)
+    if option is None:
+        raise ToolError("not_found", f"没有这个候选: {option_id}")
+
+    explicit = option.attrs.get("duration_min")
+    if isinstance(explicit, int) and explicit > 0:
+        return {"place_id": option.place_id, "minutes": explicit, "source": "attr"}
+
+    fallback = _DURATION_BY_CATEGORY.get(option.category)
+    return {
+        "place_id": option.place_id,
+        "minutes": fallback,
+        "source": "category" if fallback else "unknown",
+    }
+
+
+def check_plan(draft: dict[str, Any]) -> dict[str, Any]:
+    """拿当前约束跑一遍校验器，交卷前先自查。不通过就说清哪条不行。"""
+    if _state is None:
+        raise ToolError("bad_args", "还没有可用的状态，暂时不能自查")
+
+    try:
+        parsed = FinalDraft.model_validate(draft)
+    except ValidationError as exc:
+        raise ToolError("bad_args", f"draft 格式不对: {exc}") from exc
+
+    places = {
+        option.place_id: option
+        for group in _state.found.values()
+        for option in group
+    }
+    result = verify(_state.constraints, parsed, places)
+    return {
+        "passed": result.passed,
+        "violations": [v.model_dump() for v in result.violations],
+        "undecided": [v.model_dump() for v in result.undecided],
+    }
 
 
 # --- 事实类：返回 dict，进 GroupState.facts -------------------------------
@@ -391,25 +575,6 @@ def check_open(option_id: str, start_min: int, end_min: int) -> dict[str, Any]:
             f"问的是 {start_min}-{end_min}，{'在范围内' if inside else '超出范围'}"
         ),
     }
-
-
-def travel_time(from_option_id: str, to_option_id: str) -> dict[str, Any]:
-    """两者之间的路上时间（分钟）。同一个候选是 0；没测过的组合报 not_found。"""
-    known = places_by_id()
-    for option_id in (from_option_id, to_option_id):
-        if option_id not in known:
-            raise ToolError("not_found", f"没有这个候选: {option_id}")
-
-    if from_option_id == to_option_id:
-        minutes = 0
-    else:
-        minutes = load_travel().get((from_option_id, to_option_id))
-    if minutes is None:
-        if from_option_id not in {option.place_id for option in load_places()}:
-            raise ToolError("not_found", f"{from_option_id} 是远程候选，没有路程数据")
-        raise ToolError("not_found", f"没测过 {from_option_id} → {to_option_id} 的路程")
-
-    return {"from": from_option_id, "to": to_option_id, "minutes": minutes}
 
 
 def estimate_cost(option_ids: list[str], headcount: int = 1) -> dict[str, Any]:
@@ -485,8 +650,11 @@ TOOLS = {
     "alternatives": alternatives,
     "nearby_options": nearby_options,
     "check_open": check_open,
-    "travel_time": travel_time,
     "estimate_cost": estimate_cost,
+    "distance": distance,
+    "calendar": calendar,
+    "duration_of": duration_of,
+    "check_plan": check_plan,
     "search_remote": search_remote,
     "weather": weather,
 }
@@ -513,12 +681,19 @@ TOOL_SPECS = [
         "list[Candidate]",
     ),
     ToolSpec("check_open", "某个候选在指定时段是否可用；没有时间数据时 open 为 null", "{open, window, reason}"),
-    ToolSpec("travel_time", "两个候选之间的路上分钟数", "{minutes}"),
     ToolSpec(
         "estimate_cost",
         "几个候选的人均价合计与按人数算的总价，缺价的进 missing",
         "{per_person, total, missing}",
     ),
+    ToolSpec(
+        "distance",
+        "两点之间的距离和耗时：有坐标按坐标算（straight-line × 出行方式），没有就退回实测路程",
+        "{km, minutes, source}",
+    ),
+    ToolSpec("calendar", "今天是几号、星期几，以及往后几天的日期，用来把“周六”落成具体日期", "{today, days}"),
+    ToolSpec("duration_of", "一个候选大概要花多久：有 duration_min 用它，没有按品类给常见值", "{minutes, source}"),
+    ToolSpec("check_plan", "拿当前约束自查一遍方案，交卷前用；返回哪几条不过、哪几条没法判", "{passed, violations, undecided}"),
     ToolSpec(
         "search_remote",
         "去高德查真实地点（需要 AMAP_KEY）。结果没有营业时间、价格可能缺，和本地数据不是一回事",
