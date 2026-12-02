@@ -34,7 +34,6 @@ from group_agent.tools import (
     nearby_options,
     rank_options,
     search_options,
-    travel_time,
 )
 from group_agent.verifier import PRICE_KEY
 
@@ -58,7 +57,6 @@ CALLS: dict[str, dict] = {
     "alternatives": {"option_id": "p001"},
     "nearby_options": {"from_option_id": "p001", "max_travel_min": 10},
     "check_open": {"option_id": "p001", "start_min": 900, "end_min": 1000},
-    "travel_time": {"from_option_id": "p001", "to_option_id": "p003"},
     "estimate_cost": {"option_ids": ["p001", "p003"], "headcount": 3},
 }
 
@@ -257,13 +255,6 @@ def test_check_open_errors():
     assert observation.error.kind == "not_found"
 
 
-def test_travel_time_is_mirrored():
-    there = travel_time("p001", "p003")
-    back = travel_time("p003", "p001")
-    assert there["minutes"] == back["minutes"] == 8
-    assert travel_time("p001", "p001")["minutes"] == 0
-
-
 def test_estimate_cost():
     data = estimate_cost(["p001", "p003"], headcount=3)
     assert data["per_person"] == 83
@@ -369,7 +360,7 @@ def test_remote_tools_go_through_dispatch_when_patched(monkeypatch):
 def test_every_tool_returns_the_right_shape(tool):
     observation = dispatch(ActionRequest(tool=tool, arguments=CALLS[tool]))
     assert observation.ok is True, observation.error
-    if tool in {"check_open", "travel_time", "estimate_cost", "catalog"}:
+    if tool in {"check_open", "estimate_cost", "catalog", "distance"}:
         assert isinstance(observation.data, dict)
     else:
         assert isinstance(observation.data, list)

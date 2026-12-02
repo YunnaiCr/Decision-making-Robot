@@ -403,7 +403,7 @@ def distance(
     """两点之间的距离和所需时间。
 
     prefer="auto"：有坐标就按坐标算，没有退实测表；
-    prefer="measured"：先查实测表，没有再用坐标（travel_time 用的就是这档）。
+    prefer="measured"：先查实测表，没有再用坐标。
     """
     if mode not in geo.SPEEDS:
         raise ToolError("bad_args", f"mode 只能是 {' / '.join(geo.SPEEDS)}，收到 {mode!r}")
@@ -577,12 +577,6 @@ def check_open(option_id: str, start_min: int, end_min: int) -> dict[str, Any]:
     }
 
 
-def travel_time(from_option_id: str, to_option_id: str) -> dict[str, Any]:
-    """两者之间实测的分钟数（distance 的 measured 档，保留旧名字）。"""
-    data = distance(from_option_id, to_option_id, prefer="measured")
-    return {"from": data["from"], "to": data["to"], "minutes": data["minutes"]}
-
-
 def estimate_cost(option_ids: list[str], headcount: int = 1) -> dict[str, Any]:
     """把几个候选的人均价加起来，按人数算总价。有未知价时给出 missing。"""
     headcount = _as_int(headcount, "headcount", minimum=1, maximum=MAX_HEADCOUNT)
@@ -656,7 +650,6 @@ TOOLS = {
     "alternatives": alternatives,
     "nearby_options": nearby_options,
     "check_open": check_open,
-    "travel_time": travel_time,
     "estimate_cost": estimate_cost,
     "distance": distance,
     "calendar": calendar,
@@ -688,7 +681,6 @@ TOOL_SPECS = [
         "list[Candidate]",
     ),
     ToolSpec("check_open", "某个候选在指定时段是否可用；没有时间数据时 open 为 null", "{open, window, reason}"),
-    ToolSpec("travel_time", "两个候选之间的路上分钟数", "{minutes}"),
     ToolSpec(
         "estimate_cost",
         "几个候选的人均价合计与按人数算的总价，缺价的进 missing",

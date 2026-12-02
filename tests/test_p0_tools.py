@@ -125,14 +125,11 @@ def test_check_plan_rejects_malformed_draft():
 
 
 def test_distance_prefer_measured_wins_over_coords():
-    """合并后：travel_time 就是 distance 的 measured 档。"""
+    """合并后只有 distance：measured 档先查实测表。"""
     data = tools.distance("p001", "p003", prefer="measured")
     assert data["source"] == "fixture"
     assert data["minutes"] == 8
-
-    alias = tools.travel_time("p001", "p003")
-    assert alias["minutes"] == 8
-    assert set(alias) == {"from", "to", "minutes"}
+    assert set(data) == {"from", "to", "km", "minutes", "mode", "source"}
 
 
 def test_distance_rejects_unknown_prefer():

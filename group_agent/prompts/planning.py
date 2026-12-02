@@ -58,14 +58,14 @@ RULES = f"""
   max_distance 是候选自身的距离字段，不等于两个活动之间的交通时间。
 - 已知营业窗口且覆盖时段时可直接用；需要核对时用 check_open。
   缺时间数据时实际返回 open=false、window=null，表示按不可用处理，不代表查证了商家确实关门。
-- 多地点方案读取已有 travel_time 事实；缺路程且影响衔接时查询，并留出足够间隔。
+- 多地点方案读取已有 distance 事实；缺路程且影响衔接时查询，并留出足够间隔。
 - estimate_cost 按各候选人均价合计后乘人数。预算约束针对整份方案，不是每个活动各享一份预算。
   同一候选重复使用可能被工具去重；不能把一次报价当作多次活动的合计报价。
 - search_remote 需要明确的 keyword 和 city，limit 为 1-25 的整数，不编城市或越界数量。
   结果会登记到本次运行；已返回的远程编号可用于 get_option / filter_options / rank_options /
   check_open / estimate_cost。get_option 读取登记资料，不会向远程接口补查缺字段。
   check_open 只计算资料中给定的营业窗口，不代表商家实时确认。远程跨地点路程仍未接通，
-  不用 travel_time / nearby_options 编出地图交通时间；同一地点的零路程也不证明其他组合可达。
+  不用 distance / nearby_options 编出地图交通时间；同一地点的零路程也不证明其他组合可达。
   分类器默认用 AI 理解类型串，失败再用关键词兜底。category / tags 是分类结果，可能遗漏或推断，
   不等于商家逐项核实。价格、时间、评分和 attrs 只用实际字段；不把 indoor / quiet 等标签
   擅自变成包间、低噪音或成分保证。名称或已给描述明确与禁忌冲突时，不能因漏标签就推荐。
@@ -175,21 +175,21 @@ EXAMPLES: list[dict[str, Any]] = [
                   "reason": "30分钟是临时方案的交通间隔，不是用户提出的距离限制；为空不能证明无解"}},
     {"case": "travel", "note": "跨地点衔接缺路程",
      "state": _state(constraints=_CONSTRAINTS, found={"board_game": [_BOARD], "restaurant": [_DINNER]}),
-     "decision": {"kind": "act", "action": {"tool": "travel_time",
+     "decision": {"kind": "act", "action": {"tool": "distance",
                     "arguments": {"from_option_id": "p001", "to_option_id": "p003"},
                     "why": "确认桌游结束到晚饭开始之间需要留多久"},
                   "reason": "已有候选的距离字段不能替代两地路程"}},
     {"case": "cost", "note": "整份方案费用而不是单项预算",
      "state": _state(constraints=_CONSTRAINTS, found={"board_game": [_BOARD], "restaurant": [_DINNER]},
-                     facts={'travel_time {"from_option_id": "p001", "to_option_id": "p003"}':
-                            {"from": "p001", "to": "p003", "minutes": 8}}),
+                     facts={'distance {"from_option_id": "p001", "to_option_id": "p003"}':
+                            {"from": "p001", "to": "p003", "km": None, "minutes": 8, "mode": "car", "source": "fixture"}}),
      "decision": {"kind": "act", "action": {"tool": "estimate_cost",
                     "arguments": {"option_ids": ["p001", "p003"], "headcount": 3},
                     "why": "试算两项合计的人均及三人总价"}, "reason": "费用应按整份方案检查"}},
     {"case": "final", "note": "候选、路程和合计费用有证据，提交临时方案",
      "state": _state(constraints=_CONSTRAINTS, found={"board_game": [_BOARD], "restaurant": [_DINNER]},
-                     facts={'travel_time {"from_option_id": "p001", "to_option_id": "p003"}':
-                            {"from": "p001", "to": "p003", "minutes": 8},
+                     facts={'distance {"from_option_id": "p001", "to_option_id": "p003"}':
+                            {"from": "p001", "to": "p003", "km": None, "minutes": 8, "mode": "car", "source": "fixture"},
                             'estimate_cost {"headcount": 3, "option_ids": ["p001", "p003"]}':
                             {"per_person": 83, "total": 249, "headcount": 3, "missing": []}}),
      "decision": {"kind": "final", "draft": {"date": None, "participants": ["小明", "小王", "小李"],

@@ -129,7 +129,6 @@ understand(chat) ──► GroupState ──┬──► run() ──► FinalPl
 | `alternatives` | 这个不行，同品类还有谁 |
 | `nearby_options` | 从这里出发，路上 N 分钟内能到谁 |
 | `check_open` | 某个候选在指定时段能不能用（不知道就说 `null`，不猜） |
-| `travel_time` | 两者之间**实测**几分钟（就是 `distance` 的 measured 档） |
 | `estimate_cost` | 几个人、几个候选，人均和总价各是多少 |
 | `distance` | 两点多远、要多久：有坐标按坐标算，没有就退回实测路程 |
 | `calendar` | 今天是几号、星期几，往后几天：把「周六」落成具体日期 |
