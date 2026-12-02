@@ -131,6 +131,7 @@ understand(chat) ──► GroupState ──┬──► run() ──► FinalPl
 | `check_open` | 某个候选在指定时段能不能用（不知道就说 `null`，不猜） |
 | `travel_time` | 两者之间路上几分钟 |
 | `estimate_cost` | 几个人、几个候选，人均和总价各是多少 |
+| `distance` | 两点多远、要多久：有坐标按坐标算，没有就退回实测路程 |
 | `search_remote` | 去高德查真实地点（要 `AMAP_KEY`；没有营业时间，价格常缺） |
 | `weather` | 城市实时天气（要 `AMAP_KEY`） |
 

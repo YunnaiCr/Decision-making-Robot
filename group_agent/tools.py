@@ -26,7 +26,7 @@ from typing import Any, Callable
 
 from pydantic import ValidationError
 
-from . import classify, sources
+from . import classify, geo, sources
 from .models import ActionRequest, Candidate, ErrorInfo, Observation
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
@@ -334,20 +334,18 @@ def nearby_options(
     """从某个候选出发、路上不超过 max_travel_min 分钟的候选，按远近排序。"""
     if from_option_id not in places_by_id():
         raise ToolError("not_found", f"没有这个候选: {from_option_id}")
-    if from_option_id not in {option.place_id for option in load_places()}:
-        # 远程候选没有路程数据，宁可明说，也不要悄悄返回空列表
-        raise ToolError("not_found", f"{from_option_id} 是远程候选，没有路程数据")
     max_travel_min = _as_int(max_travel_min, "max_travel_min", minimum=0)
 
     filters = _collect(tags, avoid_tags, attrs, max_price, open_from, open_to, None, min_score)
-    table = load_travel()
+    origin = places_by_id()[from_option_id]
+    # 候选池 = 本地 + 本次会话查回来的远程候选
     reachable: list[tuple[int, Candidate]] = []
-    for option in load_places():
+    for option in list(load_places()) + list(_remote.values()):
         if option.place_id == from_option_id:
             continue
         if category is not None and option.category != category:
             continue
-        minutes = table.get((from_option_id, option.place_id))
+        minutes, _ = _leg_minutes(origin, option)
         if minutes is None or minutes > max_travel_min:
             continue
         if not _match(option, filters):
@@ -356,6 +354,72 @@ def nearby_options(
 
     reachable.sort(key=lambda pair: pair[0])
     return [option for minutes, option in reachable]
+
+
+def _leg_minutes(origin: Candidate, target: Candidate, mode: str = "car") -> tuple[int | None, str]:
+    """两点之间要多久：坐标能算就用坐标，否则查实测表。返回 (分钟, 来源)。"""
+    start = geo.parse_location(origin.attrs.get("location"))
+    end = geo.parse_location(target.attrs.get("location"))
+    if start and end:
+        km = geo.haversine_km(start, end)
+        return geo.minutes_for(km, mode), "coords"
+
+    measured = load_travel().get((origin.place_id, target.place_id))
+    if measured is not None:
+        return measured, "fixture"
+
+    return None, "none"
+
+
+def distance(from_option_id: str, to_option_id: str, mode: str = "car") -> dict[str, Any]:
+    """两点之间的距离和所需时间。有坐标按坐标算，没有就退回实测路程。"""
+    if mode not in geo.SPEEDS:
+        raise ToolError("bad_args", f"mode 只能是 {' / '.join(geo.SPEEDS)}，收到 {mode!r}")
+
+    index = places_by_id()
+    for option_id in (from_option_id, to_option_id):
+        if option_id not in index:
+            raise ToolError("not_found", f"没有这个候选: {option_id}")
+
+    origin = index[from_option_id]
+    target = index[to_option_id]
+    if origin.place_id == target.place_id:
+        return {
+            "from": origin.place_id,
+            "to": target.place_id,
+            "km": 0.0,
+            "minutes": 0,
+            "mode": mode,
+            "source": "same",
+        }
+
+    start = geo.parse_location(origin.attrs.get("location"))
+    end = geo.parse_location(target.attrs.get("location"))
+    if start and end:
+        km = geo.haversine_km(start, end)
+        return {
+            "from": origin.place_id,
+            "to": target.place_id,
+            "km": km,
+            "minutes": geo.minutes_for(km, mode),
+            "mode": mode,
+            "source": "coords",
+        }
+
+    measured = load_travel().get((origin.place_id, target.place_id))
+    if measured is not None:
+        return {
+            "from": origin.place_id,
+            "to": target.place_id,
+            "km": None,
+            "minutes": measured,
+            "mode": mode,
+            "source": "fixture",
+        }
+
+    raise ToolError(
+        "not_found", f"{origin.place_id} → {target.place_id} 既没有坐标也没有实测路程"
+    )
 
 
 # --- 事实类：返回 dict，进 GroupState.facts -------------------------------
@@ -487,6 +551,7 @@ TOOLS = {
     "check_open": check_open,
     "travel_time": travel_time,
     "estimate_cost": estimate_cost,
+    "distance": distance,
     "search_remote": search_remote,
     "weather": weather,
 }
@@ -518,6 +583,11 @@ TOOL_SPECS = [
         "estimate_cost",
         "几个候选的人均价合计与按人数算的总价，缺价的进 missing",
         "{per_person, total, missing}",
+    ),
+    ToolSpec(
+        "distance",
+        "两点之间的距离和耗时：有坐标按坐标算（straight-line × 出行方式），没有就退回实测路程",
+        "{km, minutes, source}",
     ),
     ToolSpec(
         "search_remote",
