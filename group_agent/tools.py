@@ -103,13 +103,21 @@ class Filters:
     min_score: float | None = None
 
 
-def load_places() -> list[Candidate]:
-    """读一次并校验，之后用缓存。字段写错会在这里当场报错。"""
+def use_places(places: list[Candidate] | None) -> None:
+    """注入候选池。运行时由外部数据源注入；测试与演示用 fixtures；传 None 清空。"""
     global _places
-    if _places is None:
-        text = (FIXTURES / "places.json").read_text(encoding="utf-8")
-        _places = [Candidate.model_validate(item) for item in json.loads(text)]
-    return _places
+    _places = places
+
+
+def load_places() -> list[Candidate]:
+    """这一轮能看到的候选。没人注入就是空——本地 fixtures 不是运行时数据。"""
+    return _places or []
+
+
+def load_demo_places() -> list[Candidate]:
+    """离线演示与测试用：把 fixtures 里的假候选读出来，交给 use_places 注入。"""
+    text = (FIXTURES / "places.json").read_text(encoding="utf-8")
+    return [Candidate.model_validate(item) for item in json.loads(text)]
 
 
 def places_by_id() -> dict[str, Candidate]:
@@ -127,18 +135,26 @@ def remember_remote(options: list[Candidate]) -> None:
         _remote.pop(next(iter(_remote)))
 
 
-def load_travel() -> dict[tuple[str, str], int]:
-    """读候选之间的路上时间，双向对称。文件里只写一对，两向都建索引。"""
+def use_travel(table: dict[tuple[str, str], int] | None) -> None:
+    """注入实测路程表。运行时没有这层数据时就是空的。"""
     global _travel
-    if _travel is None:
-        raw = json.loads((FIXTURES / "travel.json").read_text(encoding="utf-8"))
-        table: dict[tuple[str, str], int] = {}
-        for here, others in raw.items():
-            for there, minutes in others.items():
-                table[(here, there)] = int(minutes)
-                table[(there, here)] = int(minutes)
-        _travel = table
-    return _travel
+    _travel = table
+
+
+def load_travel() -> dict[tuple[str, str], int]:
+    """候选之间的实测路程，双向对称。没人注入就是空。"""
+    return _travel or {}
+
+
+def load_demo_travel() -> dict[tuple[str, str], int]:
+    """离线演示与测试用：读 fixtures 里的实测路程，两向都建索引。"""
+    raw = json.loads((FIXTURES / "travel.json").read_text(encoding="utf-8"))
+    table: dict[tuple[str, str], int] = {}
+    for here, others in raw.items():
+        for there, minutes in others.items():
+            table[(here, there)] = int(minutes)
+            table[(there, here)] = int(minutes)
+    return table
 
 
 def _window(open_from: int | None, open_to: int | None) -> tuple[int | None, int | None]:
@@ -269,7 +285,7 @@ def search_options(
     skip = set(exclude_ids or [])
     found = [
         option
-        for option in load_places()
+        for option in places_by_id().values()
         if (category is None or option.category == category)
         and option.place_id not in skip
         and _match(option, filters)
@@ -336,7 +352,7 @@ def alternatives(
     filters = _collect(tags, avoid_tags, attrs, max_price, open_from, open_to, max_distance, min_score)
     return [
         option
-        for option in load_places()
+        for option in places_by_id().values()
         if option.category == origin.category
         and option.place_id != option_id
         and _match(option, filters)
@@ -364,7 +380,7 @@ def nearby_options(
     origin = places_by_id()[from_option_id]
     # 候选池 = 本地 + 本次会话查回来的远程候选
     reachable: list[tuple[int, Candidate]] = []
-    for option in list(load_places()) + list(_remote.values()):
+    for option in places_by_id().values():
         if option.place_id == from_option_id:
             continue
         if category is not None and option.category != category:
@@ -723,7 +739,7 @@ def estimate_cost(option_ids: list[str], headcount: int = 1) -> dict[str, Any]:
 
 
 def catalog() -> dict[str, Any]:
-    """这个世界里都有什么：品类计数、全部标签、属性的键和取值。"""
+    """当前可见的候选里都有什么：品类计数、全部标签、属性的键和取值。"""
     categories: dict[str, int] = {}
     tags: set[str] = set()
     attrs: dict[str, set[str]] = {}
@@ -732,7 +748,7 @@ def catalog() -> dict[str, Any]:
         # 属性值可能是 bool / 数字，统一转成能直接读的字符串。
         return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
 
-    for option in load_places():
+    for option in places_by_id().values():
         categories[option.category] = categories.get(option.category, 0) + 1
         tags.update(tag.strip().lower() for tag in option.tags)
         for key, value in option.attrs.items():
@@ -792,7 +808,7 @@ TOOLS = {
 TOOL_SPECS = [
     ToolSpec(
         "catalog",
-        "这个世界里有什么：品类计数、全部标签、属性的键和取值。不知道能查什么时先看它",
+        "当前可见候选（本轮注入的池 + 已查回的远程）里有什么：品类计数、全部标签、属性的键和取值",
         "{categories, tags, attrs}",
     ),
     ToolSpec(

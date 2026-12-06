@@ -33,6 +33,12 @@ from group_agent.prompts.express import lint_message
 
 
 def main() -> None:
+    # 语言层离线演示：装上 fixtures 里的假候选，否则规划层没有候选可排
+    from group_agent import tools as tool_layer
+
+    tool_layer.use_places(tool_layer.load_demo_places())
+    tool_layer.use_travel(tool_layer.load_demo_travel())
+
     path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("fixtures/chats/e01.json")
     chat = ChatLog.model_validate_json(path.read_text(encoding="utf-8"))
 

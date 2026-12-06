@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from group_agent.models import ActionRequest, Candidate
+from group_agent import tools as tool_layer
 from group_agent.tools import TOOLS, describe_tools, dispatch, load_places, load_travel
 
 
@@ -77,6 +78,9 @@ CASES = [
 
 
 def main() -> None:
+    # 离线自检：装上演示数据；运行时默认不读 fixtures
+    tool_layer.use_places(tool_layer.load_demo_places())
+    tool_layer.use_travel(tool_layer.load_demo_travel())
     options = load_places()
     pairs = len(load_travel()) // 2
     print(f"fixtures：{len(options)} 个候选；路上时间 {pairs} 对；工具 {len(TOOLS)} 个")

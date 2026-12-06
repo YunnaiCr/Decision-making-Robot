@@ -18,11 +18,18 @@ from .orchestrator import run, understand
 
 
 def main() -> None:
-    if len(sys.argv) < 2:
-        print("用法: python -m group_agent <聊天记录.json|qq导出.txt>")
+    demo = "--demo" in sys.argv[1:]
+    args = [arg for arg in sys.argv[1:] if arg != "--demo"]
+    if not args:
+        print("用法: python -m group_agent [--demo] <聊天记录.json|qq导出.txt>")
         raise SystemExit(2)
 
-    chat = load_chat(Path(sys.argv[1]))
+    if demo:
+        # 离线演示：装上 fixtures 里的假候选和实测路程；正常运行不读本地数据。
+        tools.use_places(tools.load_demo_places())
+        tools.use_travel(tools.load_demo_travel())
+
+    chat = load_chat(Path(args[0]))
 
     # 理解只跑一次：先拿到整理好的状态，再把它交给主循环复用。
     state = understand(chat)

@@ -16,6 +16,16 @@ def remote(place_id: str, name: str, location: str, category: str = "ski") -> Ca
     )
 
 
+def register_pair() -> None:
+    """天安门 → 国家体育场：两个带坐标的远程候选。"""
+    tools.remember_remote(
+        [
+            remote("amap-d1", "天安门", "116.3975,39.9087"),
+            remote("amap-d2", "国家体育场", "116.3964,39.9928", category="sports_center"),
+        ]
+    )
+
+
 def test_distance_falls_back_to_measured_minutes():
     data = tools.distance("p001", "p003")
     assert data["source"] == "fixture"
@@ -28,12 +38,7 @@ def test_distance_same_place_is_zero():
 
 
 def test_distance_from_coordinates():
-    tools.remember_remote(
-        [
-            remote("amap-d1", "天安门", "116.3975,39.9087"),
-            remote("amap-d2", "国家体育场", "116.3964,39.9928", category="sports_center"),
-        ]
-    )
+    register_pair()
     data = tools.distance("amap-d1", "amap-d2")
     assert data["source"] == "coords"
     assert 8 <= data["km"] <= 10
@@ -41,6 +46,7 @@ def test_distance_from_coordinates():
 
 
 def test_mode_changes_the_estimate():
+    register_pair()
     car = tools.distance("amap-d1", "amap-d2", mode="car")
     walk = tools.distance("amap-d1", "amap-d2", mode="walk")
     assert walk["minutes"] > car["minutes"]

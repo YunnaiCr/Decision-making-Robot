@@ -16,14 +16,14 @@ from group_agent.models import (
     StateDelta,
 )
 from group_agent.orchestrator import apply_delta, run, template_message, to_final
-from group_agent.tools import dispatch, load_places
+from group_agent.tools import dispatch, load_demo_places
 from group_agent.verifier import PRICE_KEY, verify
 
 ROOT = Path(__file__).resolve().parent.parent
 CHAT_E01 = ROOT / "fixtures" / "chats" / "e01.json"
 
 THREE = ["小明", "小王", "小李"]
-PLACES = {p.place_id: p for p in load_places()}
+PLACES = {p.place_id: p for p in load_demo_places()}
 
 
 def budget(limit: int, severity: str = "hard") -> Budget:

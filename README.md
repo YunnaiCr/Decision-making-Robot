@@ -21,7 +21,7 @@ cp .env.example .env
 ## 运行
 
 ```bash
-.venv/bin/python -m group_agent fixtures/chats/e01.json
+.venv/bin/python -m group_agent --demo fixtures/chats/e01.json
 ```
 
 也支持直接喂 QQ 导出的 txt：

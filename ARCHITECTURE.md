@@ -272,7 +272,7 @@ group_agent/
 │   └── minutes.py
 └── __main__.py      入口
 
-fixtures/            假数据：7 个候选（桌游/餐厅/影院/公园）、路上时间、e01 聊天记录
+fixtures/            测试/演示用假数据：7 个候选、路上时间、e01 聊天记录（运行时不再读取）
 fixtures/remote/     抓下来的高德原始报文，测试用（不是手搓的）
 tests/               测试，全部离线
 scripts/check_llm.py 换 key / 换模型后自检
