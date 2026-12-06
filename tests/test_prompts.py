@@ -202,7 +202,7 @@ def test_final_example_is_grounded_and_has_valid_schedule():
     state = GroupState.model_validate(example["state"])
     draft = FinalDraft.model_validate(example["decision"]["draft"])
     options = orchestrator.candidates_by_id(state)
-    result = verify(state.constraints, draft, options)
+    result = verify(state.constraints, draft, options, options.values())
     assert result.passed and result.undecided == []
     for index, slot in enumerate(draft.slots):
         option = options[slot.place_id]

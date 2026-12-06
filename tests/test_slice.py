@@ -24,6 +24,7 @@ CHAT_E01 = ROOT / "fixtures" / "chats" / "e01.json"
 
 THREE = ["小明", "小王", "小李"]
 PLACES = {p.place_id: p for p in load_demo_places()}
+POOL = list(PLACES.values())
 
 
 def budget(limit: int, severity: str = "hard") -> Budget:
@@ -41,7 +42,7 @@ def two_slots() -> list[Slot]:
 
 def test_budget_blocks_over_limit():
     draft = FinalDraft(participants=THREE, slots=two_slots())
-    result = verify([budget(50)], draft, PLACES)
+    result = verify([budget(50)], draft, PLACES, POOL)
     assert result.passed is False
     assert len(result.violations) == 1
     assert "83" in result.violations[0].detail
@@ -49,14 +50,14 @@ def test_budget_blocks_over_limit():
 
 def test_budget_passes_within_limit():
     draft = FinalDraft(participants=THREE, slots=two_slots())
-    result = verify([budget(100)], draft, PLACES)
+    result = verify([budget(100)], draft, PLACES, POOL)
     assert result.passed is True
     assert result.violations == []
 
 
 def test_soft_constraint_is_ignored():
     draft = FinalDraft(participants=THREE, slots=two_slots())
-    result = verify([budget(50, severity="soft")], draft, PLACES)
+    result = verify([budget(50, severity="soft")], draft, PLACES, POOL)
     assert result.passed is True
 
 
@@ -65,7 +66,7 @@ def test_diet_blocks_hotpot():
         Slot(start_min=1065, end_min=1140, activity="dinner", place_id="p004", place_name="蜀香火锅"),
     ])
     constraint = Diet(id="c-diet", severity="hard", evidence="小李：别吃火锅", avoid=["hotpot"])
-    result = verify([constraint], draft, PLACES)
+    result = verify([constraint], draft, PLACES, POOL)
     assert result.passed is False
     assert "hotpot" in result.violations[0].detail
 
@@ -75,7 +76,7 @@ def test_diet_cannot_decide_without_place():
         Slot(start_min=1065, end_min=1140, activity="dinner", place_name="不认识的店"),
     ])
     constraint = Diet(id="c-diet", severity="hard", evidence="小李：别吃火锅", avoid=["hotpot"])
-    result = verify([constraint], draft, PLACES)
+    result = verify([constraint], draft, PLACES, POOL)
     assert result.passed is True
     assert len(result.undecided) == 1
 
@@ -86,14 +87,14 @@ def test_availability_blocks_early_slot():
     ])
     constraint = Availability(id="c-avail", severity="hard", evidence="小王：三点之前不行",
                              who=["小王"], free_start_min=900, free_end_min=1440)
-    assert verify([constraint], draft, PLACES).passed is False
+    assert verify([constraint], draft, PLACES, POOL).passed is False
 
 
 def test_availability_ignores_absent_person():
     draft = FinalDraft(participants=THREE, slots=two_slots())
     constraint = Availability(id="c-avail", severity="hard", evidence="小张：六点前得走",
                              who=["小张"], free_start_min=600, free_end_min=1080)
-    assert verify([constraint], draft, PLACES).passed is True
+    assert verify([constraint], draft, PLACES, POOL).passed is True
 
 
 def test_wrong_argument_name_is_bad_args():
@@ -106,7 +107,7 @@ def test_missing_price_does_not_block_but_is_flagged():
     draft = FinalDraft(participants=["小明", "小王"], slots=[
         Slot(start_min=900, end_min=1050, activity="board_game", place_name="某桌游店"),
     ])
-    result = verify([budget(100)], draft, PLACES)
+    result = verify([budget(100)], draft, PLACES, POOL)
     assert result.passed is True
     assert len(result.undecided) == 1
 
@@ -203,7 +204,7 @@ def test_activity_requires_dinner():
     ])
     constraint = Activity(id="c-act", severity="hard",
                         evidence="别吃火锅", want=["dinner"])
-    result = verify([constraint], draft, PLACES)
+    result = verify([constraint], draft, PLACES, POOL)
     assert result.passed is False
     assert "dinner" in result.violations[0].detail
 
@@ -212,12 +213,12 @@ def test_activity_passes_when_present():
     draft = FinalDraft(participants=THREE, slots=two_slots())
     constraint = Activity(id="c-act", severity="hard",
                         evidence="要吃饭", want=["dinner"])
-    assert verify([constraint], draft, PLACES).passed is True
+    assert verify([constraint], draft, PLACES, POOL).passed is True
 
 
 def test_message_has_no_none_when_date_missing():
     draft = FinalDraft(participants=THREE, slots=two_slots())
-    result = verify([], draft, PLACES)
+    result = verify([], draft, PLACES, POOL)
     state = GroupState(date=None, participants=list(THREE))
     plan = to_final(state, draft, result, express_fn=fake_express)
     assert plan.date is None
@@ -277,7 +278,7 @@ def test_express_retries_when_lint_finds_an_invented_number(monkeypatch):
     monkeypatch.setattr(llm, "complete_json", fake_complete)
 
     draft = FinalDraft(participants=THREE, slots=two_slots())
-    result = verify([], draft, PLACES)
+    result = verify([], draft, PLACES, POOL)
     state = GroupState(date=None, participants=list(THREE))
     message = orchestrator.express(state, draft, result)
 
@@ -295,7 +296,7 @@ def test_express_gives_up_after_two_bad_attempts(monkeypatch):
     monkeypatch.setattr(llm, "complete_json", fake_complete)
 
     draft = FinalDraft(participants=THREE, slots=two_slots())
-    result = verify([], draft, PLACES)
+    result = verify([], draft, PLACES, POOL)
     state = GroupState(date=None, participants=list(THREE))
 
     try:
@@ -311,7 +312,7 @@ def test_diet_on_an_ingredient_nobody_labels_is_undecided():
     draft = FinalDraft(participants=THREE, slots=two_slots())
     constraints = [Diet(id="c1", severity="hard", evidence="别点海鲜", avoid=["seafood"])]
 
-    result = verify(constraints, draft, PLACES)
+    result = verify(constraints, draft, PLACES, POOL)
 
     assert result.passed is True
     assert len(result.undecided) == 1
@@ -323,19 +324,21 @@ def test_diet_on_a_known_ingredient_still_decides():
     pass_draft = FinalDraft(participants=THREE, slots=two_slots())
     avoid_hotpot = [Diet(id="c1", severity="hard", evidence="别吃火锅", avoid=["hotpot"])]
 
-    assert verify(avoid_hotpot, pass_draft, PLACES).undecided == []
-    assert verify(avoid_hotpot, pass_draft, PLACES).passed is True
+    passed_case = verify(avoid_hotpot, pass_draft, PLACES, POOL)
+    assert passed_case.passed is True
+    assert len(passed_case.undecided) == 1          # 没命中 ≠ 安全，只能说未核实
+    assert "未核实" in passed_case.undecided[0].detail
 
     hit_draft = FinalDraft(participants=THREE, slots=[
         Slot(start_min=900, end_min=1020, activity="dinner", place_id="p004",
              place_name="蜀香火锅", attrs={PRICE_KEY: 88}),
     ])
-    result = verify(avoid_hotpot, hit_draft, PLACES)
+    result = verify(avoid_hotpot, hit_draft, PLACES, POOL)
     assert result.passed is False
 
 
-def test_known_tags_come_from_the_whole_pool_not_this_plan():
-    """只查到面馆时，hotpot 不在这一小撮候选里；靠 known_tags 才不会误判。"""
+def test_pool_decides_which_tags_count_as_known():
+    """同样的方案：池子只给面馆时算「没这个维度」，给出整池时算「有维度但没标」。"""
     draft = FinalDraft(participants=THREE, slots=[
         Slot(start_min=900, end_min=1020, activity="dinner", place_id="p003",
              place_name="阿婆面馆", attrs={PRICE_KEY: 38}),
@@ -343,10 +346,12 @@ def test_known_tags_come_from_the_whole_pool_not_this_plan():
     constraints = [Diet(id="c1", severity="hard", evidence="别吃火锅", avoid=["hotpot"])]
     only_the_noodle_shop = {"p003": PLACES["p003"]}
 
-    assert len(verify(constraints, draft, only_the_noodle_shop).undecided) == 1
+    narrow = verify(constraints, draft, only_the_noodle_shop, only_the_noodle_shop.values())
+    wide = verify(constraints, draft, only_the_noodle_shop, PLACES.values())
 
-    world = {tag for place in PLACES.values() for tag in place.tags}
-    assert verify(constraints, draft, only_the_noodle_shop, known_tags=world).undecided == []
+    assert len(narrow.undecided) == len(wide.undecided) == 1
+    assert "没有任何候选标注" in narrow.undecided[0].detail
+    assert "未核实" in wide.undecided[0].detail
 
 
 def test_open_questions_reach_the_expression_prompt(monkeypatch):
@@ -362,7 +367,7 @@ def test_open_questions_reach_the_expression_prompt(monkeypatch):
         ],
     )
     draft = FinalDraft(participants=list(state.participants), slots=two_slots())
-    result = verify([], draft, PLACES)
+    result = verify([], draft, PLACES, POOL)
     seen = {}
 
     def fake_complete(system, user, schema, **kwargs):

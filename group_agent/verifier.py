@@ -1,5 +1,7 @@
 """校验：只跑纯函数，不调大模型。"""
 
+from collections.abc import Iterable
+
 from .models import (
     Activity,
     Availability,
@@ -55,45 +57,33 @@ def check_diet(
     c: Diet,
     draft: FinalDraft,
     places: dict[str, Candidate],
-    known_tags: set[str] | None = None,
+    pool_tags: set[str],
 ) -> Verdict:
-    """忌口：拿店里的 tags 和 avoid 求交集。查不到资料就返回 None。
+    """忌口：先看方案的店有没有命中，再谈「我们有没有这个维度的数据」。
 
-    known_tags 是「我们认得的全部标签」。avoid 里有一个标签在它里面一次都没出现，
-    说明这个维度根本没有数据，只能说无法判定——不能当成通过。
-    否则「别点海鲜」会因为没人标 seafood 而被静默放过。
+    顺序很重要：命中就是命中，跟认不认得这个标签无关。否则把本地数据撤掉之后，
+    一家明确标了 spicy 的远程店会因为「没有任何候选标过 spicy」被直接放过。
+
+    没命中也不等于安全：拿不到成分证据就只能说未核实，所以结尾返回 None。
     """
-    world = (
-        known_tags
-        if known_tags is not None
-        else {tag for place in places.values() for tag in place.tags}
-    )
-    unknown = sorted(set(c.avoid) - world)
+    for slot in draft.slots:
+        if slot.place_id is None:
+            return Verdict(constraint_id=c.id, ok=None, detail="这个活动没有 place_id")
+        place = places.get(slot.place_id)
+        if place is None:
+            return Verdict(constraint_id=c.id, ok=None, detail=f"缺 {slot.place_id} 的资料")
+        hit = set(c.avoid) & set(place.tags)
+        if hit:
+            return Verdict(constraint_id=c.id, ok=False, detail=f"{place.name} 命中 {sorted(hit)}")
+
+    unknown = sorted(set(c.avoid) - pool_tags)
     if unknown:
         return Verdict(
             constraint_id=c.id,
             ok=None,
             detail="没有任何候选标注 " + "/".join(unknown) + "，没法判定",
         )
-
-    for slot in draft.slots:
-        if slot.place_id is None:
-            return Verdict(constraint_id=c.id, ok=None, detail="这个活动没有 place_id")
-        place = places.get(slot.place_id)
-        if place is None:
-            return Verdict(
-                constraint_id=c.id,
-                ok=None,
-                detail=f"缺 {slot.place_id} 的资料",
-            )
-        hit = set(c.avoid) & set(place.tags)
-        if hit:
-            return Verdict(
-                constraint_id=c.id,
-                ok=False,
-                detail=f"{place.name} 命中 {sorted(hit)}",
-            )
-    return Verdict(constraint_id=c.id, ok=True)
+    return Verdict(constraint_id=c.id, ok=None, detail="候选没有提供成分资料，未核实")
 
 
 def check_availability(c: Availability, draft: FinalDraft, places: dict[str, Candidate]) -> Verdict:
@@ -140,15 +130,16 @@ CHECKERS = {
 def verify(
     constraints: list[Constraint],
     draft: FinalDraft,
-    places: dict[str, Candidate] | None = None,
-    known_tags: set[str] | None = None,
+    places: dict[str, Candidate],
+    pool: Iterable[Candidate],
 ) -> VerificationResult:
     """只查硬约束。软约束不进这里。
 
-    known_tags：我们认得的全部标签。调用方传整个候选池，别只传这个方案用到的几个——
-    否则「别吃火锅」会因为这次没查到火锅店而被判成无法判定。
+    pool 是判据范围：本次运行能看到的全部候选（注入的池 + 已登记的远程）。
+    调用方传整个池，别只传这个方案用到的几个——否则「别吃火锅」会因为这次
+    没查到火锅店而被判成「我们没有这个维度的数据」。
     """
-    places = places or {}
+    pool_tags = {tag for place in pool for tag in place.tags}
     violations: list[Verdict] = []
     undecided: list[Verdict] = []
 
@@ -159,7 +150,7 @@ def verify(
         if checker is None:
             continue
         if c.kind == "diet":
-            verdict = check_diet(c, draft, places, known_tags)
+            verdict = check_diet(c, draft, places, pool_tags)
         else:
             verdict = checker(c, draft, places)
         if verdict.ok is False:

@@ -677,7 +677,7 @@ def check_plan(draft: dict[str, Any]) -> dict[str, Any]:
         for group in _state.found.values()
         for option in group
     }
-    result = verify(_state.constraints, parsed, places)
+    result = verify(_state.constraints, parsed, places, places_by_id().values())
     return {
         "passed": result.passed,
         "violations": [v.model_dump() for v in result.violations],

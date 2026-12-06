@@ -32,7 +32,7 @@ from .tools import (
     describe_tools,
     dispatch,
     end_run,
-    load_places,
+    places_by_id,
     set_state,
 )
 from .verifier import PRICE_KEY, verify
@@ -228,11 +228,6 @@ def remember(state: GroupState, action: ActionRequest, data: Any) -> None:
     state.facts[f"{action.tool} {args}".strip()] = data
 
 
-def known_tags() -> set[str]:
-    """我们认得的全部标签：来自整个候选池，不是这个方案里用到的几个。"""
-    return {tag for place in load_places() for tag in place.tags}
-
-
 def plan_facts(state: GroupState, draft: FinalDraft) -> dict:
     """expression 节点能看到的全部事实。多一项都不给。"""
     slots = []
@@ -366,7 +361,7 @@ def _run(
 
         if decision.kind == "final":
             result = verify(
-                state.constraints, decision.draft, candidates_by_id(state), known_tags()
+                state.constraints, decision.draft, candidates_by_id(state), places_by_id().values()
             )
             if result.passed:
                 return to_final(state, decision.draft, result, express_fn)
