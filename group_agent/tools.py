@@ -20,6 +20,7 @@ category 不做枚举，属性差异放 Candidate.attrs，所以加一类新东�
 import datetime
 import inspect
 import json
+import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -467,6 +468,82 @@ def distance(
     )
 
 
+ROUTE_MODES = ("driving", "walking", "transit", "bicycling")
+
+
+def _lnglat(option: Candidate) -> str | None:
+    """候选的坐标转成高德要的 "经度,纬度"；没有坐标返回 None。"""
+    parsed = geo.parse_location(option.attrs.get("location"))
+    if parsed is None:
+        return None
+    lat, lng = parsed
+    return f"{lng:.6f},{lat:.6f}"
+
+
+def route(
+    from_option_id: str,
+    to_option_id: str,
+    mode: str = "driving",
+    strategy: int | None = None,
+    city: str | None = None,
+    date: str | None = None,
+    time: str | None = None,
+    waypoint_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """真实路径规划：driving / walking / transit / bicycling，返回距离和耗时。"""
+    if mode not in ROUTE_MODES:
+        raise ToolError("bad_args", f"mode 只能是 {' / '.join(ROUTE_MODES)}，收到 {mode!r}")
+
+    index = places_by_id()
+    for option_id in (from_option_id, to_option_id):
+        if option_id not in index:
+            raise ToolError("not_found", f"没有这个候选: {option_id}")
+
+    origin = index[from_option_id]
+    target = index[to_option_id]
+    start = _lnglat(origin)
+    end = _lnglat(target)
+    if start is None or end is None:
+        missing = origin.place_id if start is None else target.place_id
+        raise ToolError("not_found", f"{missing} 没有坐标，算不了路径（只有远程候选才带坐标）")
+
+    if mode == "transit" and not city:
+        raise ToolError("bad_args", "公交路径规划需要 city")
+
+    waypoints = []
+    for waypoint_id in waypoint_ids or []:
+        waypoint = index.get(waypoint_id)
+        if waypoint is None:
+            raise ToolError("not_found", f"没有这个候选: {waypoint_id}")
+        coordinate = _lnglat(waypoint)
+        if coordinate is None:
+            raise ToolError("not_found", f"{waypoint_id} 没有坐标")
+        waypoints.append(coordinate)
+
+    options: dict[str, Any] = {"city": city, "date": date, "time": time}
+    if strategy is not None:
+        options["strategy"] = _as_int(strategy, "strategy", minimum=0)
+    if waypoints:
+        options["waypoints"] = ";".join(waypoints)
+
+    try:
+        data = sources.amap_route(mode, start, end, **{k: v for k, v in options.items() if v is not None})
+    except sources.SourceError as exc:
+        raise ToolError(exc.kind, exc.message) from exc
+
+    return {
+        "from": origin.place_id,
+        "to": target.place_id,
+        "mode": mode,
+        "distance_km": round(data["distance_m"] / 1000, 2),
+        "minutes": max(1, math.ceil(data["duration_s"] / 60)),
+        "walk_distance_m": data["walk_distance_m"],
+        "cost": data["cost"],
+        "steps": data["steps"],
+        "source": "amap",
+    }
+
+
 def calendar(days: int = 7) -> dict[str, Any]:
     """今天是几号、星期几，以及往后几天的日期。用来把“周六”落成具体日期。"""
     days = _as_int(days, "days", minimum=1, maximum=30)
@@ -652,6 +729,7 @@ TOOLS = {
     "check_open": check_open,
     "estimate_cost": estimate_cost,
     "distance": distance,
+    "route": route,
     "calendar": calendar,
     "duration_of": duration_of,
     "check_plan": check_plan,
@@ -690,6 +768,11 @@ TOOL_SPECS = [
         "distance",
         "两点之间的距离和耗时：有坐标按坐标算（straight-line × 出行方式），没有就退回实测路程",
         "{km, minutes, source}",
+    ),
+    ToolSpec(
+        "route",
+        "真实路径规划（高德）：driving / walking / transit / bicycling，返回公里数和分钟数",
+        "{distance_km, minutes, cost, steps}",
     ),
     ToolSpec("calendar", "今天是几号、星期几，以及往后几天的日期，用来把“周六”落成具体日期", "{today, days}"),
     ToolSpec("duration_of", "一个候选大概要花多久：有 duration_min 用它，没有按品类给常见值", "{minutes, source}"),

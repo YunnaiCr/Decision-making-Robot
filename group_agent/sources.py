@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
-from . import adapters
+from . import adapters, routes
 from .models import Candidate
 
 AMAP_BASE = "https://restapi.amap.com"
@@ -98,6 +98,63 @@ def amap_weather(
     data = _fetch(f"{AMAP_BASE}/v3/weather/weatherInfo?{query}", transport)
     _check(data)
     return adapters.amap_weather_fact(data, date)
+
+
+ROUTE_MODES = ("driving", "walking", "transit", "bicycling")
+
+
+def amap_route(
+    mode: str,
+    origin: str,
+    destination: str,
+    key: str | None = None,
+    transport: Transport | None = None,
+    **options: Any,
+) -> dict[str, Any]:
+    """路径规划。origin / destination 都是 "经度,纬度" 字符串。
+
+    options 按方式取用：
+    - driving: strategy、waypoints（"lng,lat;lng,lat"）
+    - transit: city（必填）、cityd、strategy、date、time
+    - walking / bicycling: 无
+    """
+    if mode not in ROUTE_MODES:
+        raise SourceError("bad_args", f"mode 只能是 {' / '.join(ROUTE_MODES)}")
+
+    params: dict[str, Any] = {"origin": origin, "destination": destination, "key": _key(key)}
+
+    if mode == "bicycling":
+        path = "/v4/direction/bicycling"
+    elif mode == "transit":
+        if not options.get("city"):
+            raise SourceError("bad_args", "公交路径规划需要 city")
+        path = "/v3/direction/transit/integrated"
+        params["city"] = options["city"]
+        params["cityd"] = options.get("cityd") or options["city"]
+        params["strategy"] = options.get("strategy", 0)
+        params["nightflag"] = 0
+        for name in ("date", "time"):
+            if options.get(name):
+                params[name] = options[name]
+    elif mode == "walking":
+        path = "/v3/direction/walking"
+    else:
+        path = "/v3/direction/driving"
+        params["strategy"] = options.get("strategy", 0)
+        if options.get("waypoints"):
+            params["waypoints"] = options["waypoints"]
+
+    url = f"{AMAP_BASE}{path}?{urllib.parse.urlencode(params)}"
+    data = _fetch(url, transport)
+
+    # v4 用 errcode/errmsg，v3 用 status/info
+    if mode != "bicycling":
+        _check(data)
+
+    try:
+        return routes.parse(mode, data)
+    except routes.RoutePayloadError as exc:
+        raise SourceError("upstream", str(exc)) from exc
 
 
 def amap_places(

@@ -1,0 +1,177 @@
+"""路径规划：四种方式的解析、请求参数、工具接线与错误语义。"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from group_agent import routes, sources, tools
+from group_agent.models import Candidate
+from group_agent.sources import SourceError
+from group_agent.tools import ToolError
+
+REMOTE = Path(__file__).resolve().parent.parent / "fixtures" / "remote"
+
+
+def load(name: str) -> dict:
+    return json.loads((REMOTE / name).read_text(encoding="utf-8"))
+
+
+def remote(place_id: str, location: str) -> Candidate:
+    return Candidate(
+        place_id=place_id,
+        name=place_id,
+        category="sports_center",
+        attrs={"location": location, "source": "amap"},
+    )
+
+
+# --- 解析 ----------------------------------------------------------------
+
+
+def test_driving_payload():
+    data = routes.parse("driving", load("route_driving.json"))
+    assert data["distance_m"] == 9350
+    assert data["duration_s"] == 1200
+    assert data["steps"] == 2
+    assert data["cost"] is None
+
+
+def test_walking_payload():
+    data = routes.parse("walking", load("route_walking.json"))
+    assert data["distance_m"] == 9100
+    assert data["duration_s"] == 7300
+    assert data["walk_distance_m"] == 9100
+
+
+def test_transit_payload():
+    data = routes.parse("transit", load("route_transit.json"))
+    assert data["duration_s"] == 2400
+    assert data["cost"] == 5.0
+    assert data["walk_distance_m"] == 800
+    assert data["steps"] == 2
+    assert data["night"] is False
+
+
+def test_bicycling_payload_uses_v4_shape():
+    data = routes.parse("bicycling", load("route_bicycling.json"))
+    assert data["distance_m"] == 9200
+    assert data["duration_s"] == 2100
+
+
+def test_bicycling_error_is_raised():
+    with pytest.raises(routes.RoutePayloadError):
+        routes.parse("bicycling", {"errcode": 1, "errmsg": "INVALID_PARAMS"})
+
+
+def test_missing_paths_is_raised():
+    with pytest.raises(routes.RoutePayloadError):
+        routes.parse("driving", {"status": "1", "route": {"paths": []}})
+
+
+# --- 请求 ----------------------------------------------------------------
+
+
+def test_driving_request_carries_strategy_and_waypoints():
+    seen = {}
+
+    def transport(url):
+        seen["url"] = url
+        return load("route_driving.json")
+
+    sources.amap_route(
+        "driving",
+        "116.39,39.90",
+        "116.39,39.99",
+        key="k",
+        transport=transport,
+        strategy=2,
+        waypoints="116.40,39.95",
+    )
+    assert "/v3/direction/driving" in seen["url"]
+    assert "strategy=2" in seen["url"]
+    assert "waypoints=" in seen["url"]
+
+
+def test_bicycling_hits_the_v4_endpoint():
+    seen = {}
+
+    def transport(url):
+        seen["url"] = url
+        return load("route_bicycling.json")
+
+    data = sources.amap_route("bicycling", "116.39,39.90", "116.39,39.99", key="k", transport=transport)
+    assert "/v4/direction/bicycling" in seen["url"]
+    assert data["mode"] == "bicycling"
+
+
+def test_transit_requires_city():
+    with pytest.raises(SourceError) as caught:
+        sources.amap_route("transit", "116.39,39.90", "116.39,39.99", key="k")
+    assert caught.value.kind == "bad_args"
+
+
+def test_unknown_mode_rejected_by_sources():
+    with pytest.raises(SourceError) as caught:
+        sources.amap_route("teleport", "1,1", "2,2", key="k")
+    assert caught.value.kind == "bad_args"
+
+
+# --- 工具接线 ------------------------------------------------------------
+
+
+def register(monkeypatch):
+    tools.remember_remote(
+        [
+            remote("amap-r1", "116.3975,39.9087"),
+            remote("amap-r2", "116.3964,39.9928"),
+        ]
+    )
+
+
+def test_route_tool_normalises_minutes(monkeypatch):
+    register(monkeypatch)
+
+    def fake_route(mode, origin, destination, **options):
+        return {
+            "mode": mode,
+            "distance_m": 9350,
+            "duration_s": 1200,
+            "walk_distance_m": None,
+            "cost": None,
+            "steps": 2,
+        }
+
+    monkeypatch.setattr(sources, "amap_route", fake_route)
+    data = tools.route("amap-r1", "amap-r2")
+    assert data["distance_km"] == 9.35
+    assert data["minutes"] == 20
+    assert data["source"] == "amap"
+
+
+def test_route_tool_needs_coordinates():
+    with pytest.raises(ToolError) as caught:
+        tools.route("p001", "p003")
+    assert caught.value.kind == "not_found"
+    assert "坐标" in caught.value.message
+
+
+def test_route_tool_rejects_unknown_mode(monkeypatch):
+    register(monkeypatch)
+    with pytest.raises(ToolError) as caught:
+        tools.route("amap-r1", "amap-r2", mode="teleport")
+    assert caught.value.kind == "bad_args"
+
+
+def test_route_tool_requires_city_for_transit(monkeypatch):
+    register(monkeypatch)
+    with pytest.raises(ToolError) as caught:
+        tools.route("amap-r1", "amap-r2", mode="transit")
+    assert caught.value.kind == "bad_args"
+
+
+def test_waypoint_without_coordinates(monkeypatch):
+    register(monkeypatch)
+    with pytest.raises(ToolError) as caught:
+        tools.route("amap-r1", "amap-r2", waypoint_ids=["p001"])
+    assert caught.value.kind == "not_found"

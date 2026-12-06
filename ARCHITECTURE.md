@@ -131,6 +131,7 @@ understand(chat) ──► GroupState ──┬──► run() ──► FinalPl
 | `check_open` | 某个候选在指定时段能不能用（不知道就说 `null`，不猜） |
 | `estimate_cost` | 几个人、几个候选，人均和总价各是多少 |
 | `distance` | 两点多远、要多久：有坐标按坐标算，没有就退回实测路程 |
+| `route` | 真实路径规划：driving / walking / transit / bicycling，给公里数和分钟数 |
 | `calendar` | 今天是几号、星期几，往后几天：把「周六」落成具体日期 |
 | `duration_of` | 一个候选大概要花多久：有 duration_min 用它，没有按品类给常见值 |
 | `check_plan` | 用当前约束自查方案，交卷前问一次，省一轮打回 |
