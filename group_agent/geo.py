@@ -40,7 +40,7 @@ def haversine_km(origin: tuple[float, float], target: tuple[float, float]) -> fl
     return round(2 * EARTH_RADIUS_KM * math.asin(math.sqrt(h)), 2)
 
 
-def minutes_for(km: float, mode: str = "car") -> int:
+def minutes_for(km: float, mode: str = "walk") -> int:
     """距离换算成分钟，向上取整，至少 1 分钟。"""
     if mode not in SPEEDS:
         raise ValueError(f"不认识的出行方式: {mode}")

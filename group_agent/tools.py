@@ -380,7 +380,7 @@ def nearby_options(
     return [option for minutes, option in reachable]
 
 
-def _leg_minutes(origin: Candidate, target: Candidate, mode: str = "car") -> tuple[int | None, str]:
+def _leg_minutes(origin: Candidate, target: Candidate, mode: str = "walk") -> tuple[int | None, str]:
     """两点之间要多久：坐标能算就用坐标，否则查实测表。返回 (分钟, 来源)。"""
     start = geo.parse_location(origin.attrs.get("location"))
     end = geo.parse_location(target.attrs.get("location"))
@@ -398,7 +398,7 @@ def _leg_minutes(origin: Candidate, target: Candidate, mode: str = "car") -> tup
 def distance(
     from_option_id: str,
     to_option_id: str,
-    mode: str = "car",
+    mode: str = "walk",
     prefer: str = "auto",
 ) -> dict[str, Any]:
     """两点之间的距离和所需时间。
@@ -483,7 +483,7 @@ def _lnglat(option: Candidate) -> str | None:
 def route(
     from_option_id: str,
     to_option_id: str,
-    mode: str = "driving",
+    mode: str = "walking",
     strategy: int | None = None,
     city: str | None = None,
     date: str | None = None,
