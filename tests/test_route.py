@@ -211,3 +211,15 @@ def test_measure_rejects_unknown_type():
     with pytest.raises(ToolError) as caught:
         tools.measure(["amap-r1"], "amap-r2", measure_type=2)
     assert caught.value.kind == "bad_args"
+
+def test_measure_without_duration_leaves_minutes_empty(monkeypatch):
+    """直线测距没有时长，分钟数应该是 None 而不是 1。"""
+    register(monkeypatch)
+    monkeypatch.setattr(
+        sources, "amap_measure", lambda origins, destination, measure_type=1: [
+            {"distance_m": 9360, "duration_s": None}
+        ]
+    )
+    rows = tools.measure(["amap-r1"], "amap-r2", measure_type=0)
+    assert rows[0]["distance_km"] == 9.36
+    assert rows[0]["minutes"] is None

@@ -579,8 +579,9 @@ def measure(
 
     measured = []
     for option_id, row in zip(from_option_ids, rows):
+        # 直线测量不带时长（或给 0），这时候分钟数就是“不知道”，别硬写成 1
         minutes = None
-        if row["duration_s"] is not None:
+        if row["duration_s"]:
             minutes = max(1, math.ceil(row["duration_s"] / 60))
         measured.append(
             {
