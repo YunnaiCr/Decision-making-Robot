@@ -72,7 +72,7 @@ def test_format_state_shows_category_and_attrs():
 
 def test_format_state_shows_facts():
     state = GroupState()
-    state.facts['travel_time {"a": "p001"}'] = {"minutes": 8}
+    state.facts['distance {"a": "p001"}'] = {"minutes": 8}
     assert "查到的其他信息" in format_state(state)
     assert "minutes" in format_state(state)
 

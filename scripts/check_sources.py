@@ -68,6 +68,27 @@ def main() -> None:
         print("[失败] 30 天后居然查到了，说明我们对高德覆盖范围的假设是错的")
 
     print()
+    print(f"== 路径规划 · {city} ==")
+    try:
+        from group_agent import tools
+        from group_agent.models import Candidate
+
+        tools.remember_remote(
+            [
+                Candidate(place_id="chk-a", name="起点", category="other",
+                          attrs={"location": "116.3975,39.9087"}),
+                Candidate(place_id="chk-b", name="终点", category="other",
+                          attrs={"location": "116.3964,39.9928"}),
+            ]
+        )
+        for mode in ("driving", "walking", "bicycling", "transit"):
+            data = tools.route("chk-a", "chk-b", mode=mode, city=city)
+            print(f"  {mode:10} {data['distance_km']:>5} km  {data['minutes']:>3} 分钟")
+    except Exception as exc:
+        failed += 1
+        print(f"[失败] {type(exc).__name__}: {exc}")
+
+    print()
     print("全部通过" if failed == 0 else f"{failed} 项失败")
     raise SystemExit(1 if failed else 0)
 

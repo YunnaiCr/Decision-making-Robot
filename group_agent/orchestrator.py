@@ -26,7 +26,15 @@ from .models import (
 )
 from .prompts import express as express_prompt
 from .prompts import planning, understanding
-from .tools import begin_run, describe_tools, dispatch, end_run, load_places
+from .tools import (
+    begin_run,
+    clear_state,
+    describe_tools,
+    dispatch,
+    end_run,
+    load_places,
+    set_state,
+)
 from .verifier import PRICE_KEY, verify
 
 # 超过这么多步还没给出方案，就放弃。
@@ -337,6 +345,7 @@ def _run(
 ) -> FinalPlan:
     """三个节点默认都用真模型；测试可以各塞一个假的进来。"""
     state = (understand_fn or understand)(chat)
+    set_state(state)
     decide = plan_fn or plan
 
     for _ in range(MAX_STEPS):
@@ -388,4 +397,5 @@ def run(
     try:
         return _run(chat, understand_fn, plan_fn, express_fn)
     finally:
+        clear_state()
         end_run()

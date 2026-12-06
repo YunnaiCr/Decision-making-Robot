@@ -1,0 +1,18 @@
+{
+  "errcode": 0,
+  "errmsg": "OK",
+  "data": {
+    "origin": "116.3975,39.9087",
+    "destination": "116.3964,39.9928",
+    "paths": [
+      {
+        "distance": 9200,
+        "duration": 2100,
+        "steps": [
+          { "instruction": "向东骑行 300 米", "distance": 300, "duration": 70 },
+          { "instruction": "继续直行", "distance": 8900, "duration": 2030 }
+        ]
+      }
+    ]
+  }
+}

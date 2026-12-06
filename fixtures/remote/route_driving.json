@@ -1,0 +1,25 @@
+{
+  "status": "1",
+  "info": "OK",
+  "infocode": "10000",
+  "count": "1",
+  "route": {
+    "origin": "116.3975,39.9087",
+    "destination": "116.3964,39.9928",
+    "taxi_cost": "32",
+    "paths": [
+      {
+        "distance": "9350",
+        "duration": "1200",
+        "strategy": "速度最快",
+        "tolls": "0",
+        "toll_distance": "0",
+        "traffic_lights": "12",
+        "steps": [
+          { "instruction": "向北行驶 120 米", "distance": "120", "duration": "20" },
+          { "instruction": "右转进入长安街", "distance": "800", "duration": "110" }
+        ]
+      }
+    ]
+  }
+}

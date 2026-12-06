@@ -1,0 +1,20 @@
+{
+  "status": "1",
+  "info": "OK",
+  "infocode": "10000",
+  "count": "1",
+  "route": {
+    "origin": "116.3975,39.9087",
+    "destination": "116.3964,39.9928",
+    "paths": [
+      {
+        "distance": "9100",
+        "duration": "7300",
+        "steps": [
+          { "instruction": "步行 500 米", "distance": "500", "duration": "400" },
+          { "instruction": "继续直行", "distance": "8600", "duration": "6900" }
+        ]
+      }
+    ]
+  }
+}
