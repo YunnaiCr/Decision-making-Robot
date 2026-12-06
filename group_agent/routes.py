@@ -91,6 +91,26 @@ def _parse_transit(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def parse_measure(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """距离测量：results[] 里每一项是一个起点到终点的距离。"""
+    results = payload.get("results") or []
+    if not results:
+        raise RoutePayloadError("距离测量响应里没有 results")
+
+    rows = []
+    for item in results:
+        distance = _int(item.get("distance"))
+        if distance is None:
+            raise RoutePayloadError("距离测量缺少 distance")
+        rows.append(
+            {
+                "distance_m": distance,
+                "duration_s": _int(item.get("duration")),
+            }
+        )
+    return rows
+
+
 def _parse_bicycling(payload: dict[str, Any]) -> dict[str, Any]:
     if _int(payload.get("errcode"), -1) != 0:
         raise RoutePayloadError(f"骑行接口报错: {payload.get('errmsg')}")

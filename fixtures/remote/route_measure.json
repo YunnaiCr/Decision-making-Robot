@@ -1,0 +1,9 @@
+{
+  "status": "1",
+  "info": "OK",
+  "infocode": "10000",
+  "results": [
+    { "origin_id": "0", "dest_id": "1", "distance": "9350", "duration": "1200" },
+    { "origin_id": "1", "dest_id": "1", "distance": "9100", "duration": "7300" }
+  ]
+}

@@ -544,6 +544,55 @@ def route(
     }
 
 
+def measure(
+    from_option_ids: list[str],
+    to_option_id: str,
+    measure_type: int = 1,
+) -> list[dict[str, Any]]:
+    """一个终点、多个起点的距离测量。type 0=直线 1=驾车 3=步行。"""
+    measure_type = _as_int(measure_type, "measure_type", minimum=0)
+    if measure_type not in (0, 1, 3):
+        raise ToolError("bad_args", "measure_type 只能是 0 / 1 / 3")
+
+    index = places_by_id()
+    target = index.get(to_option_id)
+    if target is None:
+        raise ToolError("not_found", f"没有这个候选: {to_option_id}")
+    end = _lnglat(target)
+    if end is None:
+        raise ToolError("not_found", f"{to_option_id} 没有坐标")
+
+    origins = []
+    for option_id in from_option_ids:
+        option = index.get(option_id)
+        if option is None:
+            raise ToolError("not_found", f"没有这个候选: {option_id}")
+        coordinate = _lnglat(option)
+        if coordinate is None:
+            raise ToolError("not_found", f"{option_id} 没有坐标")
+        origins.append(coordinate)
+
+    try:
+        rows = sources.amap_measure(origins, end, measure_type)
+    except sources.SourceError as exc:
+        raise ToolError(exc.kind, exc.message) from exc
+
+    measured = []
+    for option_id, row in zip(from_option_ids, rows):
+        minutes = None
+        if row["duration_s"] is not None:
+            minutes = max(1, math.ceil(row["duration_s"] / 60))
+        measured.append(
+            {
+                "from": option_id,
+                "to": to_option_id,
+                "distance_km": round(row["distance_m"] / 1000, 2),
+                "minutes": minutes,
+            }
+        )
+    return measured
+
+
 def calendar(days: int = 7) -> dict[str, Any]:
     """今天是几号、星期几，以及往后几天的日期。用来把“周六”落成具体日期。"""
     days = _as_int(days, "days", minimum=1, maximum=30)
@@ -730,6 +779,7 @@ TOOLS = {
     "estimate_cost": estimate_cost,
     "distance": distance,
     "route": route,
+    "measure": measure,
     "calendar": calendar,
     "duration_of": duration_of,
     "check_plan": check_plan,
@@ -773,6 +823,11 @@ TOOL_SPECS = [
         "route",
         "真实路径规划（高德）：driving / walking / transit / bicycling，返回公里数和分钟数",
         "{distance_km, minutes, cost, steps}",
+    ),
+    ToolSpec(
+        "measure",
+        "一个终点、多个起点的距离测量（高德 /v3/distance）：0 直线 / 1 驾车 / 3 步行",
+        "list[{from, to, distance_km, minutes}]",
     ),
     ToolSpec("calendar", "今天是几号、星期几，以及往后几天的日期，用来把“周六”落成具体日期", "{today, days}"),
     ToolSpec("duration_of", "一个候选大概要花多久：有 duration_min 用它，没有按品类给常见值", "{minutes, source}"),

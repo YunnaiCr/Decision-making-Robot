@@ -175,3 +175,39 @@ def test_waypoint_without_coordinates(monkeypatch):
     with pytest.raises(ToolError) as caught:
         tools.route("amap-r1", "amap-r2", waypoint_ids=["p001"])
     assert caught.value.kind == "not_found"
+
+
+# --- 距离测量 ------------------------------------------------------------
+
+
+def test_measure_payload():
+    rows = routes.parse_measure(load("route_measure.json"))
+    assert rows[0]["distance_m"] == 9350
+    assert rows[0]["duration_s"] == 1200
+    assert rows[1]["duration_s"] == 7300
+
+
+def test_measure_rejects_bad_type_in_sources():
+    with pytest.raises(SourceError) as caught:
+        sources.amap_measure(["116.39,39.90"], "116.39,39.99", measure_type=2, key="k")
+    assert caught.value.kind == "bad_args"
+
+
+def test_measure_tool_returns_one_row_per_origin(monkeypatch):
+    register(monkeypatch)
+
+    def fake_measure(origins, destination, measure_type=1):
+        return [{"distance_m": 9350, "duration_s": 1200}, {"distance_m": 9100, "duration_s": 7300}]
+
+    monkeypatch.setattr(sources, "amap_measure", fake_measure)
+    rows = tools.measure(["amap-r1", "amap-r2"], "amap-r2")
+    assert [row["from"] for row in rows] == ["amap-r1", "amap-r2"]
+    assert rows[0]["distance_km"] == 9.35
+    assert rows[0]["minutes"] == 20
+    assert rows[1]["minutes"] == 122
+
+
+def test_measure_rejects_unknown_type():
+    with pytest.raises(ToolError) as caught:
+        tools.measure(["amap-r1"], "amap-r2", measure_type=2)
+    assert caught.value.kind == "bad_args"

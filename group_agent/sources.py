@@ -157,6 +157,35 @@ def amap_route(
         raise SourceError("upstream", str(exc)) from exc
 
 
+def amap_measure(
+    origins: list[str],
+    destination: str,
+    measure_type: int = 1,
+    key: str | None = None,
+    transport: Transport | None = None,
+) -> list[dict[str, Any]]:
+    """距离测量：一个终点、多个起点。measure_type 0=直线 1=驾车 3=步行。"""
+    if not origins:
+        raise SourceError("bad_args", "origins 不能是空的")
+    if measure_type not in (0, 1, 3):
+        raise SourceError("bad_args", "measure_type 只能是 0 / 1 / 3")
+
+    params = {
+        "origins": "|".join(origins),
+        "destination": destination,
+        "type": measure_type,
+        "key": _key(key),
+    }
+    url = f"{AMAP_BASE}/v3/distance?{urllib.parse.urlencode(params)}"
+    data = _fetch(url, transport)
+    _check(data)
+
+    try:
+        return routes.parse_measure(data)
+    except routes.RoutePayloadError as exc:
+        raise SourceError("upstream", str(exc)) from exc
+
+
 def amap_places(
     keyword: str,
     city: str,
