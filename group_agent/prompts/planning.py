@@ -214,14 +214,14 @@ EXAMPLES: list[dict[str, Any]] = [
     {"case": "cost", "note": "整份方案费用而不是单项预算",
      "state": _state(constraints=_CONSTRAINTS, found={"board_game": [_BOARD], "restaurant": [_DINNER]},
                      facts={'distance {"from_option_id": "p001", "to_option_id": "p003"}':
-                            {"from": "p001", "to": "p003", "km": None, "minutes": 8, "mode": "walk", "source": "fixture"}}),
+                            {"from": "p001", "to": "p003", "distance_km": None, "minutes": 8, "mode": None, "source": "fixture"}}),
      "decision": {"kind": "act", "action": {"tool": "estimate_cost",
                     "arguments": {"option_ids": ["p001", "p003"], "headcount": 3},
                     "why": "试算两项合计的人均及三人总价"}, "reason": "费用应按整份方案检查"}},
     {"case": "final", "note": "候选、路程和合计费用有证据，提交临时方案",
      "state": _state(constraints=_CONSTRAINTS, found={"board_game": [_BOARD], "restaurant": [_DINNER]},
                      facts={'distance {"from_option_id": "p001", "to_option_id": "p003"}':
-                            {"from": "p001", "to": "p003", "km": None, "minutes": 8, "mode": "walk", "source": "fixture"},
+                            {"from": "p001", "to": "p003", "distance_km": None, "minutes": 8, "mode": None, "source": "fixture"},
                             'estimate_cost {"headcount": 3, "option_ids": ["p001", "p003"]}':
                             {"per_person": 83, "total": 249, "headcount": 3, "missing": []}}),
      "decision": {"kind": "final", "draft": {"date": None, "participants": ["小明", "小王", "小李"],
