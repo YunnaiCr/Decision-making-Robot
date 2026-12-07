@@ -27,13 +27,12 @@ from .models import (
 from .prompts import express as express_prompt
 from .prompts import planning, understanding
 from .tools import (
+    ToolContext,
     begin_run,
-    clear_state,
     describe_tools,
     dispatch,
     end_run,
     places_by_id,
-    set_state,
 )
 from .verifier import PRICE_KEY, verify
 
@@ -340,7 +339,7 @@ def _run(
 ) -> FinalPlan:
     """三个节点默认都用真模型；测试可以各塞一个假的进来。"""
     state = (understand_fn or understand)(chat)
-    set_state(state)
+    context = ToolContext(state)
     decide = plan_fn or plan
 
     for _ in range(MAX_STEPS):
@@ -368,7 +367,7 @@ def _run(
             state.rejections.append(render_rejection(result))
             continue
 
-        observation = dispatch(decision.action)
+        observation = dispatch(decision.action, context)
         if not observation.ok:
             # 工具失败不等于方案被否：单独记一条，不消耗 MAX_REJECTIONS 的次数。
             # 否则网络抖三次，系统就会说“这事办不到”。
@@ -392,5 +391,4 @@ def run(
     try:
         return _run(chat, understand_fn, plan_fn, express_fn)
     finally:
-        clear_state()
         end_run()

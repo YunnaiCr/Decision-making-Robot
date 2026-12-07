@@ -326,6 +326,10 @@ def test_describe_tools_matches_real_signatures():
         assert spec.name in text
         params = inspect.signature(TOOLS[spec.name]).parameters
         for name, param in params.items():
+            if name == "context":
+                # 运行上下文由 dispatch 注入，不该出现在给模型看的清单里
+                assert "context" not in text
+                continue
             assert name in text
             if param.default is not inspect.Parameter.empty:
                 assert f"{name}={param.default!r}" in text

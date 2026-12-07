@@ -55,19 +55,11 @@ _travel: dict[tuple[str, str], int] | None = None
 _remote: dict[str, Candidate] = {}
 MAX_REMOTE = 200
 
-# 当前这一轮的状态。只有 check_plan 用得到——它要拿约束去跑校验器。
-_state: GroupState | None = None
+@dataclass(frozen=True)
+class ToolContext:
+    """工具需要的运行上下文。主循环构造好显式传进来，不再走模块全局。"""
 
-
-def set_state(state: GroupState) -> None:
-    """主循环把状态挂上来，让 check_plan 能看到约束。"""
-    global _state
-    _state = state
-
-
-def clear_state() -> None:
-    global _state
-    _state = None
+    state: GroupState
 
 
 class ToolError(Exception):
@@ -662,10 +654,11 @@ def duration_of(option_id: str) -> dict[str, Any]:
     }
 
 
-def check_plan(draft: dict[str, Any]) -> dict[str, Any]:
+def check_plan(draft: dict[str, Any], context: ToolContext | None = None) -> dict[str, Any]:
     """拿当前约束跑一遍校验器，交卷前先自查。不通过就说清哪条不行。"""
-    if _state is None:
-        raise ToolError("bad_args", "还没有可用的状态，暂时不能自查")
+    if context is None:
+        raise ToolError("bad_args", "没有运行上下文，暂时不能自查")
+    state = context.state
 
     try:
         parsed = FinalDraft.model_validate(draft)
@@ -674,10 +667,10 @@ def check_plan(draft: dict[str, Any]) -> dict[str, Any]:
 
     places = {
         option.place_id: option
-        for group in _state.found.values()
+        for group in state.found.values()
         for option in group
     }
-    result = verify(_state.constraints, parsed, places, places_by_id().values())
+    result = verify(state.constraints, parsed, places, places_by_id().values())
     return {
         "passed": result.passed,
         "violations": [v.model_dump() for v in result.violations],
@@ -862,6 +855,8 @@ def _signature_text(fn: Callable[..., Any]) -> str:
     """把函数签名摊成一行，参数名和默认值都从函数现取。"""
     parts = []
     for param in inspect.signature(fn).parameters.values():
+        if param.name == "context":
+            continue
         if param.default is inspect.Parameter.empty:
             parts.append(param.name)
         else:
@@ -921,7 +916,7 @@ def _memo_key(request: ActionRequest) -> str:
     return f"{request.tool} {args}"
 
 
-def dispatch(request: ActionRequest) -> Observation:
+def dispatch(request: ActionRequest, context: ToolContext | None = None) -> Observation:
     """带记忆和计时的入口：同样的工具+参数本轮只执行一次。"""
     key = _memo_key(request)
     if _MEMO_ENABLED and key in _MEMO:
@@ -930,7 +925,7 @@ def dispatch(request: ActionRequest) -> Observation:
         return cached
 
     started = time.monotonic()
-    observation = _dispatch_once(request)
+    observation = _dispatch_once(request, context)
     elapsed = int((time.monotonic() - started) * 1000)
     _CALLS.append({"tool": request.tool, "ms": elapsed, "ok": observation.ok, "cached": False})
     if _MEMO_ENABLED:
@@ -938,7 +933,7 @@ def dispatch(request: ActionRequest) -> Observation:
     return observation
 
 
-def _dispatch_once(request: ActionRequest) -> Observation:
+def _dispatch_once(request: ActionRequest, context: ToolContext | None = None) -> Observation:
     """把 Planner 给的动作执行掉，返回统一格式的结果。
 
     错误分四类：参数不对（bad_args）、查不到（not_found）、上游读失败
@@ -949,14 +944,21 @@ def _dispatch_once(request: ActionRequest) -> Observation:
     if fn is None:
         return _fail(request.tool, "bad_args", f"没有这个工具: {request.tool}")
 
+    if "context" in request.arguments:
+        return _fail(request.tool, "bad_args", "context 由运行层注入，不要写在参数里")
+
     try:
         inspect.signature(fn).bind(**request.arguments)
     except TypeError as exc:
         return _fail(request.tool, "bad_args", f"参数不对: {exc}")
 
+    kwargs = dict(request.arguments)
+    if "context" in inspect.signature(fn).parameters:
+        kwargs["context"] = context
+
     for attempt in range(2):
         try:
-            data = fn(**request.arguments)
+            data = fn(**kwargs)
             break
         except ToolError as exc:
             # retryable 的错误换一次可能就好了；不可重试的直接返回

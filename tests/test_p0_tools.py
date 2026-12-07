@@ -13,7 +13,7 @@ from group_agent.models import (
     GroupState,
     Slot,
 )
-from group_agent.tools import ToolError, dispatch
+from group_agent.tools import ToolContext, ToolError, dispatch
 
 
 def test_calendar_starts_today():
@@ -87,41 +87,40 @@ def draft(cost: int) -> dict:
 
 
 def test_check_plan_passes():
-    tools.set_state(make_state())
-    try:
-        data = tools.check_plan(draft(45))
-    finally:
-        tools.clear_state()
+    data = tools.check_plan(draft(45), ToolContext(make_state()))
     assert data["passed"] is True
     assert data["violations"] == []
 
 
 def test_check_plan_reports_violation():
-    tools.set_state(make_state())
-    try:
-        data = tools.check_plan(draft(150))
-    finally:
-        tools.clear_state()
+    data = tools.check_plan(draft(150), ToolContext(make_state()))
     assert data["passed"] is False
     assert data["violations"]
     assert "超过上限" in data["violations"][0]["detail"]
 
 
-def test_check_plan_without_state_is_bad_args():
-    tools.clear_state()
+def test_check_plan_without_context_is_bad_args():
     with pytest.raises(ToolError) as caught:
         tools.check_plan(draft(45))
     assert caught.value.kind == "bad_args"
 
 
+def test_model_cannot_pass_context():
+    observation = dispatch(
+        ActionRequest(tool="check_plan", arguments={"draft": draft(45), "context": "x"})
+    )
+    assert observation.ok is False
+    assert observation.error.kind == "bad_args"
+
+
+def test_describe_tools_hides_context():
+    assert "context" not in tools.describe_tools()
+
+
 def test_check_plan_rejects_malformed_draft():
-    tools.set_state(make_state())
-    try:
-        with pytest.raises(ToolError) as caught:
-            tools.check_plan({"slots": "不是列表"})
-        assert caught.value.kind == "bad_args"
-    finally:
-        tools.clear_state()
+    with pytest.raises(ToolError) as caught:
+        tools.check_plan({"slots": "不是列表"}, ToolContext(make_state()))
+    assert caught.value.kind == "bad_args"
 
 
 def test_distance_prefer_measured_wins_over_coords():
