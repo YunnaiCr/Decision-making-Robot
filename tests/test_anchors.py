@@ -95,14 +95,14 @@ def test_route_unknown_endpoint_is_not_found():
 def test_measure_accepts_anchor_origins(monkeypatch):
     seen = {}
 
-    def fake_measure(origins, destination, measure_type=1):
+    def fake_measure(origins, destination, measure_type=3):
         seen["origins"] = list(origins)
-        return [{"distance_m": 1500, "duration_s": 300}]
+        return [{"origin_id": 0, "distance_m": 1500, "duration_s": 300}]
 
     monkeypatch.setattr(sources, "amap_measure", fake_measure)
     tools.remember_remote([remote_place()])
     state = GroupState(anchors={"a1": Anchor(label="家", location="116.4,39.9")})
-    rows = tools.measure(["a1"], "amap-cafe", measure_type=3, context=ToolContext(state))
+    rows = tools.measure(["a1"], "amap-cafe", context=ToolContext(state))
     assert rows[0]["from"] == "a1"
     assert seen["origins"] == ["116.400000,39.900000"]
 

@@ -33,12 +33,17 @@ Transport = Callable[[str], dict[str, Any]]
 
 
 class SourceError(Exception):
-    """外部数据源失败。kind 和 ErrorInfo 的取值保持一致。"""
+    """外部数据源失败。kind 和 ErrorInfo 的取值保持一致。
 
-    def __init__(self, kind: str, message: str) -> None:
+    retryable 表示换个时机再发一次可能成功（网络抖动、网关临时故障）。
+    tools 映射成 ToolError 时会透传，dispatch 才有机会重试。
+    """
+
+    def __init__(self, kind: str, message: str, retryable: bool = False) -> None:
         super().__init__(message)
         self.kind = kind
         self.message = message
+        self.retryable = retryable
 
 
 def _key(explicit: str | None = None) -> str:
@@ -66,10 +71,17 @@ def _fetch(url: str, transport: Transport | None = None) -> dict[str, Any]:
 
     try:
         with urllib.request.urlopen(url, timeout=TIMEOUT_S) as response:
-            return json.loads(response.read().decode("utf-8"))
+            body = response.read()
     except OSError as exc:
         # 不要链上原始异常：HTTPError 的 traceback 里带着完整 URL（含 key）
-        raise SourceError("upstream", f"请求高德失败: {_redact(str(exc))}") from None
+        raise SourceError(
+            "upstream", f"请求高德失败: {_redact(str(exc))}", retryable=True
+        ) from None
+    try:
+        return json.loads(body.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        # 网关限流页、维护页都是 HTML：这是上游坏了，不是模型参数写错
+        raise SourceError("upstream", f"响应不是 JSON: {_redact(str(exc))}") from None
 
 
 def _check(data: dict[str, Any]) -> None:
@@ -113,6 +125,16 @@ MODE_ALIASES = {
     "bus": "transit",
 }
 
+# 每个方式允许的额外参数。未知键直接报错，别让 citys= 这种拼写错误
+# 拖到最后报一个看不懂的「公交需要 city」。
+_OPTION_KEYS = {
+    "driving": {"strategy", "waypoints"},
+    "transit": {"city", "cityd", "strategy", "date", "time"},
+    "walking": set(),
+    "bicycling": set(),
+}
+
+
 def normalize_mode(mode: str) -> str:
     """把 walk / car / bike 这类口语写法收敛成接口用的规范名。"""
     return MODE_ALIASES.get(mode, mode)
@@ -132,10 +154,20 @@ def amap_route(
     - driving: strategy、waypoints（"lng,lat;lng,lat"）
     - transit: city（必填）、cityd、strategy、date、time
     - walking / bicycling: 无
+
+    其它键一律按参数错误处理。
     """
     mode = normalize_mode(mode)
     if mode not in ROUTE_MODES:
         raise SourceError("bad_args", f"mode 只能是 {' / '.join(ROUTE_MODES)}")
+
+    unknown = set(options) - _OPTION_KEYS[mode]
+    if unknown:
+        allowed = "、".join(sorted(_OPTION_KEYS[mode])) or "没有额外参数"
+        raise SourceError(
+            "bad_args",
+            f"{mode} 不支持这些参数: {', '.join(sorted(unknown))}（可用: {allowed}）",
+        )
 
     params: dict[str, Any] = {"origin": origin, "destination": destination, "key": _key(key)}
 

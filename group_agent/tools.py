@@ -73,6 +73,11 @@ class ToolError(Exception):
         self.retryable = retryable
 
 
+def _tool_error(exc: "sources.SourceError") -> ToolError:
+    """外部数据源的失败转成工具失败，retryable 要一起带过来。"""
+    return ToolError(exc.kind, exc.message, retryable=exc.retryable)
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     """工具对外的说明。签名不写在这里，从函数现取，避免两处不同步。"""
@@ -532,10 +537,17 @@ def route(
     """真实路径规划：driving / walking / transit / bicycling，返回距离和耗时。
 
     mode 也认 walk / car / bike 这套口语写法（返回的 mode 是规范名）。
+    途经点只有驾车支持；公交必须给 city。纯参数问题先报，别让坐标错误盖住它。
     """
     mode = normalize_mode(mode)
     if mode not in ROUTE_MODES:
         raise ToolError("bad_args", f"mode 只能是 {' / '.join(ROUTE_MODES)}，收到 {mode!r}")
+
+    if mode != "driving" and waypoint_ids:
+        raise ToolError("bad_args", "只有驾车支持途经点")
+    if mode == "transit" and not city:
+        raise ToolError("bad_args", "公交路径规划需要 city")
+    check_strategy = None if strategy is None else _as_int(strategy, "strategy", minimum=0)
 
     # 起终点相同：和 distance() 保持一致，0 公里 0 分钟，不必去问高德
     if from_option_id == to_option_id:
@@ -554,26 +566,26 @@ def route(
     start_id, start = _endpoint(from_option_id, context)
     end_id, end = _endpoint(to_option_id, context)
 
-    if mode == "transit" and not city:
-        raise ToolError("bad_args", "公交路径规划需要 city")
-
-    waypoints = []
-    for waypoint_id in waypoint_ids or []:
-        _, coordinate = _endpoint(waypoint_id, context)
-        waypoints.append(coordinate)
-
-    options: dict[str, Any] = {"city": city, "date": date, "time": time}
-    if strategy is not None:
-        options["strategy"] = _as_int(strategy, "strategy", minimum=0)
-    if waypoints:
-        options["waypoints"] = ";".join(waypoints)
+    options: dict[str, Any] = {}
+    if mode == "transit":
+        options = {"city": city, "date": date, "time": time}
+        if check_strategy is not None:
+            options["strategy"] = check_strategy
+    elif mode == "driving":
+        if check_strategy is not None:
+            options["strategy"] = check_strategy
+        if waypoint_ids:
+            coordinates = [_endpoint(waypoint_id, context)[1] for waypoint_id in waypoint_ids]
+            options["waypoints"] = ";".join(coordinates)
 
     try:
-        data = sources.amap_route(mode, start, end, **{k: v for k, v in options.items() if v is not None})
+        data = sources.amap_route(
+            mode, start, end, **{key: value for key, value in options.items() if value is not None}
+        )
     except sources.SourceError as exc:
-        raise ToolError(exc.kind, exc.message) from exc
+        raise _tool_error(exc) from exc
 
-    return {
+    result = {
         "from": start_id,
         "to": end_id,
         "mode": mode,
@@ -581,9 +593,14 @@ def route(
         "minutes": max(1, math.ceil(data["duration_s"] / 60)),
         "walk_distance_m": data["walk_distance_m"],
         "cost": data["cost"],
-        "steps": data["steps"],
         "source": "amap",
     }
+    # 公交返回的是「换乘段数」，其余是「路径分段数」，两个名字分开
+    if "segments" in data:
+        result["segments"] = data["segments"]
+    else:
+        result["steps"] = data.get("steps")
+    return result
 
 
 # measure 的出行方式词表：和 route 一样认 walk / car，另加直线。
@@ -613,6 +630,9 @@ def measure(
     else:
         measure_type = MEASURE_MODES[mode]
 
+    if len(from_option_ids) > MAX_IDS:
+        raise ToolError("bad_args", f"一次最多测 {MAX_IDS} 个起点")
+
     _, end = _endpoint(to_option_id, context)
 
     origins = []
@@ -623,10 +643,19 @@ def measure(
     try:
         rows = sources.amap_measure(origins, end, measure_type)
     except sources.SourceError as exc:
-        raise ToolError(exc.kind, exc.message) from exc
+        raise _tool_error(exc) from exc
+
+    # 上游按 origin_id（输入下标）回填。少一条就报错，不能让后面的结果前移。
+    by_origin = {row["origin_id"]: row for row in rows}
+    if len(rows) != len(origins) or set(by_origin) != set(range(len(origins))):
+        raise ToolError(
+            "upstream",
+            f"高德距离测量应返回 {len(origins)} 条，实际 {len(rows)} 条，无法和起点一一对应",
+        )
 
     measured = []
-    for option_id, row in zip(from_option_ids, rows):
+    for index, option_id in enumerate(from_option_ids):
+        row = by_origin[index]
         # 直线测量不带时长（或给 0），这时候分钟数就是“不知道”，别硬写成 1
         minutes = None
         if row["duration_s"]:
@@ -655,7 +684,7 @@ def locate(name: str, city: str, context: ToolContext | None = None) -> dict[str
     try:
         found = sources.amap_places(name, city, limit=1, classify=classify.classify_types)
     except sources.SourceError as exc:
-        raise ToolError(exc.kind, exc.message) from exc
+        raise _tool_error(exc) from exc
     if not found:
         raise ToolError("not_found", f"在 {city} 查不到「{name}」")
 
@@ -838,7 +867,7 @@ def weather(city: str, date: str | None = None) -> dict[str, Any]:
     try:
         return sources.amap_weather(city, date)
     except sources.SourceError as exc:
-        raise ToolError(exc.kind, exc.message) from exc
+        raise _tool_error(exc) from exc
 
 
 def search_remote(keyword: str, city: str, limit: int = 5) -> list[Candidate]:
@@ -849,7 +878,7 @@ def search_remote(keyword: str, city: str, limit: int = 5) -> list[Candidate]:
             keyword, city, limit=count, classify=classify.classify_types
         )
     except sources.SourceError as exc:
-        raise ToolError(exc.kind, exc.message) from exc
+        raise _tool_error(exc) from exc
 
     remember_remote(found)
     return found

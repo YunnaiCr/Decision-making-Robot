@@ -34,7 +34,8 @@ def test_driving_payload():
     assert data["distance_m"] == 9350
     assert data["duration_s"] == 1200
     assert data["steps"] == 2
-    assert data["cost"] is None
+    # driving 的 cost 是高德返回的打车估价，不再丢掉
+    assert data["cost"] == 32.0
 
 
 def test_walking_payload():
@@ -49,7 +50,9 @@ def test_transit_payload():
     assert data["duration_s"] == 2400
     assert data["cost"] == 5.0
     assert data["walk_distance_m"] == 800
-    assert data["steps"] == 2
+    # 公交的换乘段数叫 segments，和路径的 steps 分开
+    assert data["segments"] == 2
+    assert "steps" not in data
     assert data["night"] is False
 
 
@@ -170,18 +173,28 @@ def test_route_tool_requires_city_for_transit(monkeypatch):
     assert caught.value.kind == "bad_args"
 
 
-def test_waypoint_without_coordinates(monkeypatch):
+def test_waypoints_are_driving_only(monkeypatch):
+    register(monkeypatch)
+    # 步行接口根本不用 waypoints：直接按参数错报，别绕到「没有坐标」
+    with pytest.raises(ToolError) as caught:
+        tools.route("amap-r1", "amap-r2", mode="walking", waypoint_ids=["p001"])
+    assert caught.value.kind == "bad_args"
+    assert "途经点" in caught.value.message
+
+
+def test_driving_waypoint_without_coordinates(monkeypatch):
     register(monkeypatch)
     with pytest.raises(ToolError) as caught:
-        tools.route("amap-r1", "amap-r2", waypoint_ids=["p001"])
+        tools.route("amap-r1", "amap-r2", mode="driving", waypoint_ids=["p001"])
     assert caught.value.kind == "not_found"
 
 
 # --- 距离测量 ------------------------------------------------------------
 
 
-def test_measure_payload():
+def test_measure_payload_keeps_origin_id():
     rows = routes.parse_measure(load("route_measure.json"))
+    assert [row["origin_id"] for row in rows] == [0, 1]
     assert rows[0]["distance_m"] == 9350
     assert rows[0]["duration_s"] == 1200
     assert rows[1]["duration_s"] == 7300
@@ -196,8 +209,11 @@ def test_measure_rejects_bad_type_in_sources():
 def test_measure_tool_returns_one_row_per_origin(monkeypatch):
     register(monkeypatch)
 
-    def fake_measure(origins, destination, measure_type=1):
-        return [{"distance_m": 9350, "duration_s": 1200}, {"distance_m": 9100, "duration_s": 7300}]
+    def fake_measure(origins, destination, measure_type=3):
+        return [
+            {"origin_id": 0, "distance_m": 9350, "duration_s": 1200},
+            {"origin_id": 1, "distance_m": 9100, "duration_s": 7300},
+        ]
 
     monkeypatch.setattr(sources, "amap_measure", fake_measure)
     rows = tools.measure(["amap-r1", "amap-r2"], "amap-r2")
@@ -208,22 +224,99 @@ def test_measure_tool_returns_one_row_per_origin(monkeypatch):
     assert all(row["source"] == "amap" for row in rows)
 
 
+def test_measure_defaults_to_walking(monkeypatch):
+    """不传方式时按步行算，和高德 type=3 对齐。"""
+    register(monkeypatch)
+    seen = {}
+
+    def fake_measure(origins, destination, measure_type=3):
+        seen["measure_type"] = measure_type
+        return [{"origin_id": 0, "distance_m": 1000, "duration_s": 600}]
+
+    monkeypatch.setattr(sources, "amap_measure", fake_measure)
+    tools.measure(["amap-r1"], "amap-r2")
+    assert seen["measure_type"] == 3
+
+
+def test_measure_accepts_mode_words(monkeypatch):
+    register(monkeypatch)
+    seen = {}
+
+    def fake_measure(origins, destination, measure_type=3):
+        seen["measure_type"] = measure_type
+        return [{"origin_id": 0, "distance_m": 1000, "duration_s": 600}]
+
+    monkeypatch.setattr(sources, "amap_measure", fake_measure)
+    tools.measure(["amap-r1"], "amap-r2", mode="walk")
+    assert seen["measure_type"] == 3
+    tools.measure(["amap-r1"], "amap-r2", mode="car")
+    assert seen["measure_type"] == 1
+
+
+def test_measure_backfills_by_origin_id_not_position(monkeypatch):
+    """上游把结果顺序打乱时，按 origin_id 回填，不能按位置硬贴。"""
+    register(monkeypatch)
+    monkeypatch.setattr(
+        sources,
+        "amap_measure",
+        lambda origins, destination, measure_type=3: [
+            {"origin_id": 1, "distance_m": 2000, "duration_s": 600},
+            {"origin_id": 0, "distance_m": 1000, "duration_s": 300},
+        ],
+    )
+    rows = tools.measure(["amap-r1", "amap-r2"], "amap-r2")
+    assert [row["from"] for row in rows] == ["amap-r1", "amap-r2"]
+    assert [row["distance_km"] for row in rows] == [1.0, 2.0]
+
+
+def test_measure_short_upstream_response_is_an_error(monkeypatch):
+    """上游少返回一条：必须报错，不能让后面的结果整体前移。"""
+    register(monkeypatch)
+    monkeypatch.setattr(
+        sources,
+        "amap_measure",
+        lambda origins, destination, measure_type=3: [
+            {"origin_id": 0, "distance_m": 1000, "duration_s": 300}
+        ],
+    )
+    with pytest.raises(ToolError) as caught:
+        tools.measure(["amap-r1", "amap-r2"], "amap-r2")
+    assert caught.value.kind == "upstream"
+
+
 def test_measure_rejects_unknown_type():
     with pytest.raises(ToolError) as caught:
         tools.measure(["amap-r1"], "amap-r2", measure_type=2)
     assert caught.value.kind == "bad_args"
 
+
+def test_measure_rejects_unknown_mode():
+    with pytest.raises(ToolError) as caught:
+        tools.measure(["amap-r1"], "amap-r2", mode="fly")
+    assert caught.value.kind == "bad_args"
+
+
+def test_measure_limits_origin_count():
+    with pytest.raises(ToolError) as caught:
+        tools.measure([f"p{i:03d}" for i in range(51)], "amap-r2")
+    assert caught.value.kind == "bad_args"
+    assert "50" in caught.value.message
+
+
 def test_measure_without_duration_leaves_minutes_empty(monkeypatch):
     """直线测距没有时长，分钟数应该是 None 而不是 1。"""
     register(monkeypatch)
     monkeypatch.setattr(
-        sources, "amap_measure", lambda origins, destination, measure_type=1: [
-            {"distance_m": 9360, "duration_s": None}
+        sources, "amap_measure", lambda origins, destination, measure_type=3: [
+            {"origin_id": 0, "distance_m": 9360, "duration_s": None}
         ]
     )
-    rows = tools.measure(["amap-r1"], "amap-r2", measure_type=0)
+    rows = tools.measure(["amap-r1"], "amap-r2", mode="straight")
     assert rows[0]["distance_km"] == 9.36
     assert rows[0]["minutes"] is None
+
+
+# --- 起终点相同、词表、参数校验 -------------------------------------------
 
 
 def test_route_same_place_is_zero_minutes():
@@ -255,36 +348,38 @@ def test_route_accepts_colloquial_mode(monkeypatch):
     assert data["mode"] == "walking"
 
 
-def test_measure_defaults_to_walking(monkeypatch):
-    """不传方式时按步行算，和高德 type=3 对齐。"""
-    register(monkeypatch)
-    seen = {}
-
-    def fake_measure(origins, destination, measure_type=3):
-        seen["measure_type"] = measure_type
-        return [{"distance_m": 1000, "duration_s": 600}]
-
-    monkeypatch.setattr(sources, "amap_measure", fake_measure)
-    tools.measure(["amap-r1"], "amap-r2")
-    assert seen["measure_type"] == 3
-
-
-def test_measure_accepts_mode_words(monkeypatch):
-    register(monkeypatch)
-    seen = {}
-
-    def fake_measure(origins, destination, measure_type=3):
-        seen["measure_type"] = measure_type
-        return [{"distance_m": 1000, "duration_s": 600}]
-
-    monkeypatch.setattr(sources, "amap_measure", fake_measure)
-    tools.measure(["amap-r1"], "amap-r2", mode="walk")
-    assert seen["measure_type"] == 3
-    tools.measure(["amap-r1"], "amap-r2", mode="car")
-    assert seen["measure_type"] == 1
-
-
-def test_measure_rejects_unknown_mode():
-    with pytest.raises(ToolError) as caught:
-        tools.measure(["amap-r1"], "amap-r2", mode="fly")
+def test_sources_reject_misspelled_options():
+    """四个接口共用一个 **options，拼错的键要当场报错。"""
+    with pytest.raises(SourceError) as caught:
+        sources.amap_route(
+            "driving", "116.39,39.90", "116.39,39.99", key="k", citys="北京"
+        )
     assert caught.value.kind == "bad_args"
+    assert "citys" in caught.value.message
+
+
+def test_transit_requires_city_before_coordinates():
+    """纯参数错误先报，不能被「没有坐标」盖住。"""
+    with pytest.raises(ToolError) as caught:
+        tools.route("p001", "p003", mode="transit")
+    assert caught.value.kind == "bad_args"
+    assert "city" in caught.value.message
+
+
+def test_transit_route_reports_segments(monkeypatch):
+    register(monkeypatch)
+
+    def fake_route(mode, origin, destination, **options):
+        return {
+            "mode": mode,
+            "distance_m": 9600,
+            "duration_s": 2400,
+            "walk_distance_m": 800,
+            "cost": 5.0,
+            "segments": 2,
+        }
+
+    monkeypatch.setattr(sources, "amap_route", fake_route)
+    data = tools.route("amap-r1", "amap-r2", mode="transit", city="北京")
+    assert data["segments"] == 2
+    assert "steps" not in data

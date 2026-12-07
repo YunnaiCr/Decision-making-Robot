@@ -132,7 +132,7 @@ understand(chat) ──► GroupState ──┬──► run() ──► FinalPl
 | `estimate_cost` | 几个人、几个候选，人均和总价各是多少 |
 | `distance` | 两点多远、要多久：有坐标按坐标算，没有就退回实测路程 |
 | `route` | 真实路径规划：driving / walking / transit / bicycling，给公里数和分钟数 |
-| `measure` | 一个终点、多个起点的批量测距（高德 /v3/distance） |
+| `measure` | 一个终点、多个起点，一次请求测一批（高德 /v3/distance） |
 | `locate` | 把一个地名解析成坐标并登记成锚点（只当路线端点，不进候选列表） |
 | `calendar` | 今天是几号、星期几，往后几天：把「周六」落成具体日期 |
 | `duration_of` | 一个候选大概要花多久：有 duration_min 用它，没有按品类给常见值 |
@@ -142,6 +142,16 @@ understand(chat) ──► GroupState ──┬──► run() ──► FinalPl
 
 属性过滤走 `attrs` 键值，别为每个品类加专用参数：`attrs={"noise": "low"}`、
 `attrs={"private_room": true}`。加一个新品类不需要改任何工具代码。
+
+路径类工具有几处刻意简化，读数据时别误会：
+
+- 高德的多方案响应（`paths[]` / `transits[]`）**只取推荐的第一条**，最便宜、
+  少换乘的方案暂时拿不到；字段也不表达「还有别的方案」。
+- `route` 的 `steps` 是路径分段数；公交的换乘段数单独叫 `segments`，两者含义不同。
+- `route` 的 `cost`：driving 是打车估价（`taxi_cost`），transit 是票价。
+- `distance` 退回实测路程时 `mode` 是 `null`：那张表只有分钟数，不知道出行方式。
+- `measure` 的 `mode` 是 `walk` / `car` / `straight`，默认步行；结果按上游
+  `origin_id` 回填，条数对不上直接报 `upstream`，不猜。
 
 ## 真实世界 → 模型能读的数据
 
