@@ -488,6 +488,32 @@ def _lnglat(option: Candidate) -> str | None:
     return f"{lng:.6f},{lat:.6f}"
 
 
+def _endpoint(option_id: str, context: "ToolContext | None") -> tuple[str, str]:
+    """把一个端点解析成 (编号, "经度,纬度")。候选和锚点都认。"""
+    if context is not None:
+        anchor = context.state.anchors.get(option_id)
+        if anchor is not None:
+            parsed = geo.parse_location(anchor.location)
+            if parsed is None:
+                raise ToolError("not_found", f"锚点 {option_id} 的坐标格式不对")
+            lat, lng = parsed
+            return option_id, f"{lng:.6f},{lat:.6f}"
+    option = places_by_id().get(option_id)
+    if option is None:
+        raise ToolError("not_found", f"没有这个候选或锚点: {option_id}")
+    coordinate = _lnglat(option)
+    if coordinate is None:
+        raise ToolError("not_found", f"{option_id} 没有坐标，算不了路径")
+    return option_id, coordinate
+
+
+def _next_anchor_id(state: GroupState) -> str:
+    index = len(state.anchors) + 1
+    while f"a{index}" in state.anchors:
+        index += 1
+    return f"a{index}"
+
+
 def route(
     from_option_id: str,
     to_option_id: str,
@@ -497,35 +523,21 @@ def route(
     date: str | None = None,
     time: str | None = None,
     waypoint_ids: list[str] | None = None,
+    context: ToolContext | None = None,
 ) -> dict[str, Any]:
     """真实路径规划：driving / walking / transit / bicycling，返回距离和耗时。"""
     if mode not in ROUTE_MODES:
         raise ToolError("bad_args", f"mode 只能是 {' / '.join(ROUTE_MODES)}，收到 {mode!r}")
 
-    index = places_by_id()
-    for option_id in (from_option_id, to_option_id):
-        if option_id not in index:
-            raise ToolError("not_found", f"没有这个候选: {option_id}")
-
-    origin = index[from_option_id]
-    target = index[to_option_id]
-    start = _lnglat(origin)
-    end = _lnglat(target)
-    if start is None or end is None:
-        missing = origin.place_id if start is None else target.place_id
-        raise ToolError("not_found", f"{missing} 没有坐标，算不了路径（只有远程候选才带坐标）")
+    start_id, start = _endpoint(from_option_id, context)
+    end_id, end = _endpoint(to_option_id, context)
 
     if mode == "transit" and not city:
         raise ToolError("bad_args", "公交路径规划需要 city")
 
     waypoints = []
     for waypoint_id in waypoint_ids or []:
-        waypoint = index.get(waypoint_id)
-        if waypoint is None:
-            raise ToolError("not_found", f"没有这个候选: {waypoint_id}")
-        coordinate = _lnglat(waypoint)
-        if coordinate is None:
-            raise ToolError("not_found", f"{waypoint_id} 没有坐标")
+        _, coordinate = _endpoint(waypoint_id, context)
         waypoints.append(coordinate)
 
     options: dict[str, Any] = {"city": city, "date": date, "time": time}
@@ -540,8 +552,8 @@ def route(
         raise ToolError(exc.kind, exc.message) from exc
 
     return {
-        "from": origin.place_id,
-        "to": target.place_id,
+        "from": start_id,
+        "to": end_id,
         "mode": mode,
         "distance_km": round(data["distance_m"] / 1000, 2),
         "minutes": max(1, math.ceil(data["duration_s"] / 60)),
@@ -556,28 +568,18 @@ def measure(
     from_option_ids: list[str],
     to_option_id: str,
     measure_type: int = 1,
+    context: ToolContext | None = None,
 ) -> list[dict[str, Any]]:
     """一个终点、多个起点的距离测量。type 0=直线 1=驾车 3=步行。"""
     measure_type = _as_int(measure_type, "measure_type", minimum=0)
     if measure_type not in (0, 1, 3):
         raise ToolError("bad_args", "measure_type 只能是 0 / 1 / 3")
 
-    index = places_by_id()
-    target = index.get(to_option_id)
-    if target is None:
-        raise ToolError("not_found", f"没有这个候选: {to_option_id}")
-    end = _lnglat(target)
-    if end is None:
-        raise ToolError("not_found", f"{to_option_id} 没有坐标")
+    _, end = _endpoint(to_option_id, context)
 
     origins = []
     for option_id in from_option_ids:
-        option = index.get(option_id)
-        if option is None:
-            raise ToolError("not_found", f"没有这个候选: {option_id}")
-        coordinate = _lnglat(option)
-        if coordinate is None:
-            raise ToolError("not_found", f"{option_id} 没有坐标")
+        _, coordinate = _endpoint(option_id, context)
         origins.append(coordinate)
 
     try:
@@ -600,6 +602,33 @@ def measure(
             }
         )
     return measured
+
+
+def locate(name: str, city: str, context: ToolContext | None = None) -> dict[str, Any]:
+    """把一个地名解析成坐标并登记成锚点。锚点只当路线端点，不进候选列表。"""
+    if context is None:
+        raise ToolError("bad_args", "没有运行上下文，不能登记锚点")
+    name = (name or "").strip()
+    city = (city or "").strip()
+    if not name or not city:
+        raise ToolError("bad_args", "name 和 city 都不能为空")
+
+    try:
+        found = sources.amap_places(name, city, limit=1, classify=classify.classify_types)
+    except sources.SourceError as exc:
+        raise ToolError(exc.kind, exc.message) from exc
+    if not found:
+        raise ToolError("not_found", f"在 {city} 查不到「{name}」")
+
+    location = found[0].attrs.get("location")
+    if not isinstance(location, str) or not location:
+        raise ToolError("not_found", f"{name} 没有返回坐标，不能当路线端点")
+
+    return {
+        "anchor_id": _next_anchor_id(context.state),
+        "label": name,
+        "location": location,
+    }
 
 
 def calendar(days: int = 7) -> dict[str, Any]:
@@ -790,6 +819,7 @@ TOOLS = {
     "distance": distance,
     "route": route,
     "measure": measure,
+    "locate": locate,
     "calendar": calendar,
     "duration_of": duration_of,
     "check_plan": check_plan,
@@ -838,6 +868,11 @@ TOOL_SPECS = [
         "measure",
         "一个终点、多个起点的距离测量（高德 /v3/distance）：0 直线 / 1 驾车 / 3 步行",
         "list[{from, to, distance_km, minutes}]",
+    ),
+    ToolSpec(
+        "locate",
+        "把一个地名解析成坐标并登记成锚点：只当出发地/中途停靠点用，不进候选列表",
+        "{anchor_id, label, location}",
     ),
     ToolSpec("calendar", "今天是几号、星期几，以及往后几天的日期，用来把“周六”落成具体日期", "{today, days}"),
     ToolSpec("duration_of", "一个候选大概要花多久：有 duration_min 用它，没有按品类给常见值", "{minutes, source}"),

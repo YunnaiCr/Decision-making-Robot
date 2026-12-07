@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from . import llm, privacy
 from .models import (
+    Anchor,
     ActionRequest,
     Candidate,
     ChatLog,
@@ -93,6 +94,13 @@ def format_state(state: GroupState) -> str:
                 lines.append("  " + describe_candidate(option))
     else:
         lines.append("  （还没查）")
+
+    lines.append("可当路线端点的锚点（不是候选，只用于出发/停靠）：")
+    if state.anchors:
+        for anchor_id, anchor in state.anchors.items():
+            lines.append(f"  {anchor_id} {anchor.label}")
+    else:
+        lines.append("  （无）")
 
     if state.facts:
         lines.append("查到的其他信息（不是候选，但排方案时要用）：")
@@ -222,6 +230,13 @@ def remember(state: GroupState, action: ActionRequest, data: Any) -> None:
         seen = {option.place_id for option in old}
         state.found[key] = old + [option for option in data if option.place_id not in seen]
 
+        return
+
+    if action.tool == "locate" and isinstance(data, dict) and data.get("anchor_id"):
+        state.anchors[str(data["anchor_id"])] = Anchor(
+            label=str(data.get("label", "")),
+            location=str(data.get("location", "")),
+        )
         return
 
     state.facts[f"{action.tool} {args}".strip()] = data

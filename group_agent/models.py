@@ -140,6 +140,16 @@ class Candidate(BaseModel):
     attrs: dict[str, Any] = Field(default_factory=dict)
 
 
+class Anchor(BaseModel):
+    """只当路线端点的地点：没有价格、营业时间、标签，也不进候选池。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str
+    location: str
+    source: str = "geocode"
+
+
 class GroupState(BaseModel):
     """主循环共享的状态：约束、查到的候选、查到的其他事实、被打回的原因、还没搞清的事。"""
     goal: str = ""
@@ -147,6 +157,7 @@ class GroupState(BaseModel):
     participants: list[str] = Field(default_factory=list)
     constraints: list[Constraint] = Field(default_factory=list)
     found: dict[str, list[Candidate]] = Field(default_factory=dict)
+    anchors: dict[str, Anchor] = Field(default_factory=dict)
     facts: dict[str, Any] = Field(default_factory=dict)
     unknowns: list[str] = Field(default_factory=list)
     next_id: int = 1
