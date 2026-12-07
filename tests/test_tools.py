@@ -61,6 +61,8 @@ DICT_TOOLS = {
     "duration_of",
     "check_plan",
     "weather",
+    "research",
+    "fetch_page",
 }
 
 DRAFT = {
@@ -97,7 +99,10 @@ CALLS: dict[str, dict] = {
     "duration_of": {"option_id": "p001"},
     "check_plan": {"draft": DRAFT},
     "search_remote": {"keyword": "影院", "city": "北京"},
+    "find_place": {"name": "测试地点", "city": "北京"},
     "weather": {"city": "北京"},
+    "research": {"question": "北京下雨天 8 个人能干嘛"},
+    "fetch_page": {"url": "https://example.com/indoor"},
 }
 
 
@@ -122,9 +127,37 @@ def _coordinate_candidates() -> list[Candidate]:
 @pytest.fixture
 def fake_remote(monkeypatch):
     """把远程接口换成假的：形状和真接口一致，但不联网、不要 key。"""
-    from group_agent import sources
+    from group_agent import research as research_api
+    from group_agent import sources, webpage
 
     tools.use_places(tools.load_places() + _coordinate_candidates())
+    monkeypatch.setattr(
+        webpage,
+        "fetch",
+        lambda url: {
+            "url": url,
+            "requested_url": url,
+            "title": "室内活动清单",
+            "text": "展馆、桌游、剧本杀。",
+            "truncated": False,
+        },
+    )
+    monkeypatch.setattr(
+        research_api,
+        "ask",
+        lambda question, limit=5: {
+            "answer": "可以去室内展馆、桌游店或剧本杀。",
+            "citations": ["https://example.com/indoor"],
+            "sources": [
+                {
+                    "title": "北京室内活动清单",
+                    "url": "https://example.com/indoor",
+                    "snippet": "展馆、桌游、剧本杀",
+                }
+            ],
+            "provider": "perplexity",
+        },
+    )
     monkeypatch.setattr(
         sources,
         "amap_route",

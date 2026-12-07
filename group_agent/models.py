@@ -106,6 +106,18 @@ class FinalDraft(BaseModel):
     slots: list[Slot] = Field(default_factory=list)
 
 
+class AnswerDraft(BaseModel):
+    """直接回答：给群里的一句话 + 来源。
+
+    只用于“问建议/信息”而不用排行程的请求。正文是给人看的话，
+    citations 必须来自本轮 research 拿到的来源，不能自己编 URL。
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=1200)
+    citations: list[str] = Field(default_factory=list)
+
+
 class Verdict(BaseModel):
     """单条约束的判定。ok=None 表示无法判定。"""
     constraint_id: str
@@ -166,14 +178,19 @@ class GroupState(BaseModel):
 
 
 class FinalPlan(BaseModel):
-    """最终输出。status 只能由主循环决定，规划不能自封。"""
-    status: Literal["ok", "needs_input", "infeasible"]
+    """最终输出。status 只能由主循环决定，规划不能自封。
+
+    answered 表示“直接回答了一个开放问题”，此时 slots 通常为空，
+    citations 是给用户看的来源。
+    """
+    status: Literal["ok", "answered", "needs_input", "infeasible"]
     date: str | None = None
     participants: list[str] = Field(default_factory=list)
     slots: list[Slot] = Field(default_factory=list)
     total_cost: int | None = None
     message: str = ""
     questions: list[str] = Field(default_factory=list)
+    citations: list[str] = Field(default_factory=list)
 
 class Message(BaseModel):
     """聊天里的一条消息。"""
@@ -210,9 +227,10 @@ class PlannerDecision(BaseModel):
     """规划层的输出：下一步做什么。没理由的一律拒绝。"""
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["act", "final", "ask", "give_up"]
+    kind: Literal["act", "final", "ask", "give_up", "answer"]
     action: ActionRequest | None = None
     draft: FinalDraft | None = None
+    answer: AnswerDraft | None = None
     questions: list[str] = Field(default_factory=list)
     reason: str = ""
 
@@ -222,6 +240,8 @@ class PlannerDecision(BaseModel):
             raise ValueError("kind=act 必须给 action")
         if self.kind == "final" and self.draft is None:
             raise ValueError("kind=final 必须给 draft")
+        if self.kind == "answer" and self.answer is None:
+            raise ValueError("kind=answer 必须给 answer")
         if self.kind == "ask" and not self.questions:
             raise ValueError("kind=ask 必须给 questions")
         return self

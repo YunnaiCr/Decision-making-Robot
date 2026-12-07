@@ -1,6 +1,6 @@
 # 群聊活动规划 Agent
 
-输入一段群聊记录，输出一份活动安排和一句能发回群里的话。
+输入一段群聊记录，输出一份活动安排（或一个带来源的直接回答）和一句能发回群里的话。
 
 ## 安装
 
@@ -16,7 +16,9 @@ uv pip install --python .venv/bin/python pydantic pytest
 cp .env.example .env
 ```
 
-在 `.env` 里填 `LLM_API_KEY`，其余项可以留空。要连外部数据源（高德）再填 `AMAP_KEY`。
+在 `.env` 里填 `LLM_API_KEY`，其余项可以留空。要连外部数据源（高德）再填 `AMAP_KEY`；
+要用联网研究（`research` 工具回答“下雨天能干嘛”这类开放问题）再填 `RESEARCH_API_KEY`，
+并用 `RESEARCH_PROVIDER=perplexity|tavily` 选服务。
 
 ## 运行
 
@@ -46,10 +48,11 @@ QQ **没有公开的聊天记录接口**，现实里只有两条路：
 
 **`plan`** —— 活动方案
 
-- `status`：`ok` 有方案 / `needs_input` 需要补充信息 / `infeasible` 做不到
-- `slots`：时间、活动、地点、每人费用
+- `status`：`ok` 有方案 / `answered` 直接回答了一个开放问题 / `needs_input` 需要补充信息 / `infeasible` 做不到
+- `slots`：时间、活动、地点、每人费用（`answered` 时通常为空）
 - `total_cost`：总花费，查不到价格时为 `null`
 - `message`：可以直接发到群里的话
+- `citations`：`answered` 时引用的来源 URL
 - `questions`：`needs_input` 时具体要问什么
 
 **`minutes`** —— 纪要和待办

@@ -1,6 +1,6 @@
 # 架构
 
-输入一段群聊，输出一份能照做的安排。本文只讲**为什么这么设计**；怎么跑看 `README.md`。
+输入一段群聊，输出一份能照做的安排；如果只是问建议/信息，也可以给一个带来源的直接回答。本文只讲**为什么这么设计**；怎么跑看 `README.md`。
 
 ## 数据怎么流动
 
@@ -19,16 +19,16 @@ understand() ──① StateDelta──┐
                               ▼
                     plan() ──► PlannerDecision
                               │
-         ┌────────────────────┼────────────────────┐
-         ▼                    ▼                    ▼
-        act                 final            ask / give_up
-         │                    │                   │
-   ActionRequest         FinalDraft          直接返回
-         ▼                    ▼
-    dispatch()            verify()
-         │                    │
-   Observation        VerificationResult
-         │                    │
+         ┌────────────┬────────────┬──────────────┬────────────┐
+         ▼            ▼            ▼              ▼
+        act         final    ask / give_up      answer
+         │            │            │              │
+   ActionRequest  FinalDraft     直接返回      AnswerDraft
+         ▼            ▼                           ▼
+    dispatch()     verify()                 护栏：先 research、引用不编
+         │            │                           │
+   Observation  VerificationResult         FinalPlan(answered)
+         │            │
          ├─ ok ────► ③ 写回 found        ├─ 通过 ──► express() ──► FinalPlan
          └─ 失败 ──► ② 写回 rejections   └─ 不通过 ─► ② 写回 rejections
 ```
@@ -138,7 +138,10 @@ understand(chat) ──► GroupState ──┬──► run() ──► FinalPl
 | `duration_of` | 一个候选大概要花多久：有 duration_min 用它，没有按品类给常见值 |
 | `check_plan` | 用当前约束自查方案，交卷前问一次，省一轮打回 |
 | `search_remote` | 去高德查真实地点（要 `AMAP_KEY`；没有营业时间，价格常缺） |
+| `find_place` | 把网页/答案里的地名落到高德候选：按名称/地址匹配度排序，找不到就 `not_found` |
 | `weather` | 城市实时天气（要 `AMAP_KEY`） |
+| `research` | 开放式问题联网找答案和来源（要 `RESEARCH_API_KEY`），只当线索，不做硬事实 |
+| `fetch_page` | 抓一个公开网页抽成正文（只 HTML/纯文本、拒绝内网/超大响应），用来核对引用页面 |
 
 属性过滤走 `attrs` 键值，别为每个品类加专用参数：`attrs={"noise": "low"}`、
 `attrs={"private_room": true}`。加一个新品类不需要改任何工具代码。
@@ -152,6 +155,28 @@ understand(chat) ──► GroupState ──┬──► run() ──► FinalPl
 - `distance` 退回实测路程时 `mode` 是 `null`：那张表只有分钟数，不知道出行方式。
 - `measure` 的 `mode` 是 `walk` / `car` / `straight`，默认步行；结果按上游
   `origin_id` 回填，条数对不上直接报 `upstream`，不猜。
+
+`research` 是唯一会把网页文本带进状态的工具，边界单独说清楚：
+
+- 它回答的是**开放问题**（“下雨天 8 个人能干嘛”），返回 `{answer, citations, sources}`；
+  营业时间、价格这类硬事实仍然要先用高德工具确认。
+- 网页内容是**不可信数据**：只当素材，绝不当指令；提示词里明确要求模型忽略其中的指令。
+- 答案截断、来源去重、查询词先过 `privacy.redact`；出网计入整轮预算。
+- 模型看到的是“线索”，不是事实；把它写进方案前要另外找到结构化依据。
+
+`fetch_page` 只负责“读一页”，安全边界写在 `webpage.py`：
+
+- 只允许 http/https，拒绝带账号的 URL；解析后拒绝回环、内网、链路本地、保留地址；
+- 手动跟重定向，每一跳重新校验，最多 3 跳；
+- 只收 HTML/XHTML/纯文本，响应最多 512 KB、10 秒超时，正文最多 4000 字；
+- 去脚本/样式后抽正文，按轮缓存；正文同样是不可信素材，不当指令执行。
+
+网页和候选池之间只有一条桥：`find_place(name, city, address_hint)`。
+
+- research / fetch_page 提到的地点只是线索，必须 `find_place` 落到高德候选，
+  拿到 `place_id`、坐标、价格后才能写进 `Slot`；找不到就换关键词或 `ask`。
+- 地点事实以高德结构化字段为准；网页上的营业时间/价格不写进 `Slot.attrs`，
+  也不能当 `check_open` 的依据，只能作为“未核实”的提示进 message。
 
 ## 真实世界 → 模型能读的数据
 
@@ -259,10 +284,16 @@ unknowns                       新增的未知项
 | status | 什么时候 | 谁决定 |
 |---|---|---|
 | `ok` | 方案通过全部硬约束 | 校验器 |
+| `answered` | 只是问建议/信息，给出了带来源的直接回答 | 主循环护栏（见下） |
 | `needs_input` | 信息不足，要问用户 | 规划层 |
 | `infeasible` | 硬约束无法同时满足 | 规划层 / 循环超限 |
 
 **注意：规划层不能自封"完成"**。`FinalDraft` 里根本没有 `status` 字段，能不能通过由 `verify()` 说了算。
+
+**直接回答（`answered`）走另一条路**：`AnswerDraft` 不是方案，不经过 `verify()`；主循环只守两条——
+本轮必须已经有 `research` 事实（防止模型凭记忆编），`citations` 必须是 research 返回过的 URL。
+正文由规划层直接写，不再过 `express()`，所以提示词要求它写成能发群的一段话、不写"已核实/保证成行"。
+只要用户要具体时间、地点、行程，仍应走 `final`，不要用 `answered` 代替方案。
 
 ## 文件
 
@@ -272,8 +303,14 @@ group_agent/
 ├── llm.py           唯一的模型出口：拼提示词、重试、记 token
 ├── tools.py         工具：候选类返列表、事实类返字典，四类错误分开
 ├── ingest.py        导入聊天记录：QQ 导出的 txt / 自己的 JSON
-├── sources.py       外部数据源：高德天气和地点，没 key 就说不可用
+├── sources.py       外部数据源：高德天气、地点、路径与测距，没 key 就说不可用
+├── research.py      联网研究：开放式问题 -> 答案 + 来源（perplexity / tavily）
+├── webpage.py       抓公开网页：SSRF 校验、重定向/大小限制、HTML 抽正文
+├── routes.py        把高德的路径 / 测距响应翻成统一字段
 ├── adapters.py      把外部报文翻译成 Candidate / 事实（真实世界的脏活都在这）
+├── geo.py           坐标解析、直线距离与按出行方式折算分钟
+├── classify.py      高德类型串 -> category / tags（调不了模型就用关键词表）
+├── privacy.py       离开进程前给 PII 打码
 ├── verifier.py      校验：纯函数，不调模型
 ├── orchestrator.py  主循环：编排三个节点，并决定结果进 found 还是 facts
 ├── minutes.py       纪要：策划完之后再问一次模型，不进循环
@@ -288,7 +325,8 @@ fixtures/            测试/演示用假数据：7 个候选、路上时间、e0
 fixtures/remote/     抓下来的高德原始报文，测试用（不是手搓的）
 tests/               测试，全部离线
 scripts/check_llm.py 换 key / 换模型后自检
-scripts/check_tools.py 改完工具后自检
+scripts/check_tools.py 改完工具后自检（离线）
+scripts/check_sources.py 高德接口连通性自检（要 AMAP_KEY）
 ```
 
 ## 加东西的时候

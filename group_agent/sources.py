@@ -47,6 +47,19 @@ def call_count() -> int:
     return _outbound
 
 
+def reserve_call() -> None:
+    """占一次出网额度。真正发请求前调用；超额抛 rate_limit。
+
+    其它数据源（比如联网研究）也走这里，预算才是整轮共享的。
+    """
+    global _outbound
+    if _outbound >= MAX_CALLS_PER_RUN:
+        raise SourceError(
+            "rate_limit", f"本轮外部请求已达上限 {MAX_CALLS_PER_RUN} 次，换个思路或直接用手上的数据"
+        )
+    _outbound += 1
+
+
 class SourceError(Exception):
     """外部数据源失败。kind 和 ErrorInfo 的取值保持一致。
 
@@ -84,12 +97,7 @@ def _fetch(url: str, transport: Transport | None = None) -> dict[str, Any]:
     if transport is not None:
         return transport(url)
 
-    global _outbound
-    if _outbound >= MAX_CALLS_PER_RUN:
-        raise SourceError(
-            "rate_limit", f"本轮外部请求已达上限 {MAX_CALLS_PER_RUN} 次，换个思路或直接用手上的数据"
-        )
-    _outbound += 1
+    reserve_call()
 
     try:
         with urllib.request.urlopen(url, timeout=TIMEOUT_S) as response:
