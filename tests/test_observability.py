@@ -1,8 +1,31 @@
 """工具记忆与调用统计。"""
 
-from group_agent import tools
+import json
+from pathlib import Path
+
+from group_agent import sources, tools
 from group_agent.models import ActionRequest
 from group_agent.tools import dispatch
+
+LIVE = json.loads(
+    (Path(__file__).resolve().parent.parent / "fixtures" / "remote" / "amap_weather_live.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+class FakeResponse:
+    def __init__(self, body: bytes) -> None:
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self) -> bytes:
+        return self.body
 
 
 def counting_tool(monkeypatch):
@@ -89,3 +112,26 @@ def test_errors_are_counted(monkeypatch):
     stats = tools.call_stats()
     assert stats["errors"] == 1
     assert stats["calls"] == 1
+
+
+def test_call_stats_exposes_outbound_and_begin_run_resets(monkeypatch):
+    """T21：统计里能读到真正出网次数，新的一轮归零。"""
+    monkeypatch.setenv("AMAP_KEY", "k")
+    monkeypatch.setattr(
+        sources.urllib.request,
+        "urlopen",
+        lambda url, timeout: FakeResponse(json.dumps(LIVE).encode("utf-8")),
+    )
+
+    tools.begin_run()
+    try:
+        # 不同参数才不会命中记忆
+        first = dispatch(ActionRequest(tool="weather", arguments={"city": "北京"}))
+        second = dispatch(ActionRequest(tool="weather", arguments={"city": "上海"}))
+        assert first.ok and second.ok
+        assert tools.call_stats()["outbound"] == 2
+
+        tools.begin_run()
+        assert tools.call_stats()["outbound"] == 0
+    finally:
+        tools.end_run()

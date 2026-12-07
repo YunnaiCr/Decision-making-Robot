@@ -1006,6 +1006,8 @@ def begin_run() -> None:
     _CALLS.clear()
     # 上一轮查到的远程候选属于那个群聊，不该出现在这一轮的索引里
     _remote.clear()
+    # 出网预算也按轮算，别让上一轮的调用把这一轮的额度吃掉
+    sources.begin_run()
     _MEMO_ENABLED = True
 
 
@@ -1016,12 +1018,13 @@ def end_run() -> None:
 
 
 def call_stats() -> dict[str, Any]:
-    """本次运行的调用统计：总数、命中记忆数、失败数、总耗时。"""
+    """本次运行的调用统计：总数、命中记忆数、失败数、总耗时、真正出网次数。"""
     return {
         "calls": len(_CALLS),
         "cached": sum(1 for item in _CALLS if item["cached"]),
         "errors": sum(1 for item in _CALLS if not item["ok"]),
         "ms": sum(item["ms"] for item in _CALLS),
+        "outbound": sources.call_count(),
     }
 
 

@@ -53,7 +53,7 @@ def test_transit_payload():
     # 公交的换乘段数叫 segments，和路径的 steps 分开
     assert data["segments"] == 2
     assert "steps" not in data
-    assert data["night"] is False
+    assert "night" not in data
 
 
 def test_bicycling_payload_uses_v4_shape():

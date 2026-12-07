@@ -21,6 +21,7 @@ from group_agent.orchestrator import run
 from group_agent.tools import (
     TOOLS,
     TOOL_SPECS,
+    ToolContext,
     ToolError,
     alternatives,
     catalog,
@@ -48,7 +49,36 @@ def matching(predicate) -> list[str]:
     return [option.place_id for option in load_places() if predicate(option)]
 
 
+# 返回 dict 的工具；其余候选类工具返回 list[Candidate]，measure 是 list[dict]。
+DICT_TOOLS = {
+    "catalog",
+    "check_open",
+    "estimate_cost",
+    "distance",
+    "route",
+    "locate",
+    "calendar",
+    "duration_of",
+    "check_plan",
+    "weather",
+}
+
+DRAFT = {
+    "participants": ["小明"],
+    "slots": [
+        {
+            "start_min": 900,
+            "end_min": 1020,
+            "activity": "board_game",
+            "place_id": "p001",
+            "place_name": "骰子桌游",
+            "attrs": {"cost_per_person": 45},
+        }
+    ],
+}
+
 # 每个工具一份能跑通的参数，下面几个“全量”测试都用它。
+# 远程工具靠 fake_remote 注入假数据源，仍然离线。
 CALLS: dict[str, dict] = {
     "catalog": {},
     "search_options": {"category": "board_game"},
@@ -59,7 +89,77 @@ CALLS: dict[str, dict] = {
     "nearby_options": {"from_option_id": "p001", "max_travel_min": 10},
     "check_open": {"option_id": "p001", "start_min": 900, "end_min": 1000},
     "estimate_cost": {"option_ids": ["p001", "p003"], "headcount": 3},
+    "distance": {"from_option_id": "p001", "to_option_id": "p003"},
+    "route": {"from_option_id": "amap-r1", "to_option_id": "amap-r2"},
+    "measure": {"from_option_ids": ["amap-r1"], "to_option_id": "amap-r2"},
+    "locate": {"name": "测试地点", "city": "北京"},
+    "calendar": {},
+    "duration_of": {"option_id": "p001"},
+    "check_plan": {"draft": DRAFT},
+    "search_remote": {"keyword": "影院", "city": "北京"},
+    "weather": {"city": "北京"},
 }
+
+
+def _coordinate_candidates() -> list[Candidate]:
+    """两个带坐标的候选：route / measure 需要真实的经纬度。"""
+    return [
+        Candidate(
+            place_id="amap-r1",
+            name="起点",
+            category="sports_center",
+            attrs={"location": "116.3975,39.9087", "source": "amap"},
+        ),
+        Candidate(
+            place_id="amap-r2",
+            name="终点",
+            category="sports_center",
+            attrs={"location": "116.3964,39.9928", "source": "amap"},
+        ),
+    ]
+
+
+@pytest.fixture
+def fake_remote(monkeypatch):
+    """把远程接口换成假的：形状和真接口一致，但不联网、不要 key。"""
+    from group_agent import sources
+
+    tools.use_places(tools.load_places() + _coordinate_candidates())
+    monkeypatch.setattr(
+        sources,
+        "amap_route",
+        lambda mode, origin, destination, **options: {
+            "mode": mode,
+            "distance_m": 1000,
+            "duration_s": 600,
+            "walk_distance_m": None,
+            "cost": 12.0,
+            "steps": 1,
+        },
+    )
+    monkeypatch.setattr(
+        sources,
+        "amap_measure",
+        lambda origins, destination, measure_type=3: [
+            {"origin_id": index, "distance_m": 1000, "duration_s": 600}
+            for index in range(len(origins))
+        ],
+    )
+    monkeypatch.setattr(
+        sources, "amap_weather", lambda city, date=None: {"weather": "晴", "city": city}
+    )
+    monkeypatch.setattr(
+        sources,
+        "amap_places",
+        lambda keyword, city, limit=5, classify=None: [
+            Candidate(
+                place_id="amap-x1",
+                name="测试地点",
+                category="movie",
+                attrs={"location": "116.400,39.900", "source": "amap"},
+            )
+        ],
+    )
 
 
 # --- catalog：先看看世界有什么 --------------------------------------------
@@ -371,19 +471,30 @@ def test_remote_tools_go_through_dispatch_when_patched(monkeypatch):
 # --- 形状契约 + 主循环兼容 ------------------------------------------------
 
 
+def test_call_table_covers_every_tool():
+    """新增 / 删除工具时，这条会提醒补形状契约。"""
+    assert sorted(CALLS) == sorted(TOOLS)
+
+
 @pytest.mark.parametrize("tool", sorted(CALLS))
-def test_every_tool_returns_the_right_shape(tool):
-    observation = dispatch(ActionRequest(tool=tool, arguments=CALLS[tool]))
+def test_every_tool_returns_the_right_shape(tool, fake_remote):
+    observation = dispatch(
+        ActionRequest(tool=tool, arguments=CALLS[tool]),
+        ToolContext(GroupState(participants=["小明"])),
+    )
     assert observation.ok is True, observation.error
-    if tool in {"check_open", "estimate_cost", "catalog", "distance"}:
+    if tool in DICT_TOOLS:
         assert isinstance(observation.data, dict)
+    elif tool == "measure":
+        assert isinstance(observation.data, list)
+        assert all(isinstance(row, dict) for row in observation.data)
     else:
         assert isinstance(observation.data, list)
         assert all(isinstance(option, Candidate) for option in observation.data)
 
 
 @pytest.mark.parametrize("tool", sorted(CALLS))
-def test_loop_survives_every_tool(tool):
+def test_loop_survives_every_tool(tool, fake_remote):
     """候选进 found、事实进 facts，主循环都要能走完。"""
     steps: list[int] = []
 

@@ -99,7 +99,6 @@ def _parse_transit(payload: dict[str, Any]) -> dict[str, Any]:
         "cost": _float(transit.get("cost")),
         # 换乘段数，和路径的 steps 不是一回事
         "segments": len(transit.get("segments") or []),
-        "night": str(transit.get("nightflag", "0")) == "1",
     }
 
 

@@ -162,4 +162,24 @@ def test_network_error_is_retried_once(monkeypatch):
     assert len(calls) == 2
 
 
+def test_outbound_budget_returns_rate_limit(monkeypatch):
+    """一轮里真正出网的次数有上限，超了报 rate_limit。"""
+    monkeypatch.setenv("AMAP_KEY", "k")
+    monkeypatch.setattr(
+        sources.urllib.request,
+        "urlopen",
+        lambda url, timeout: FakeResponse(json.dumps(LIVE).encode("utf-8")),
+    )
+    sources.begin_run()
+    for _ in range(sources.MAX_CALLS_PER_RUN):
+        sources.amap_weather("北京")
+    assert sources.call_count() == sources.MAX_CALLS_PER_RUN
 
+    with pytest.raises(SourceError) as caught:
+        sources.amap_weather("北京")
+    assert caught.value.kind == "rate_limit"
+
+    # 工具层映射后仍然是 rate_limit
+    observation = dispatch(ActionRequest(tool="weather", arguments={"city": "上海"}))
+    assert observation.ok is False
+    assert observation.error.kind == "rate_limit"

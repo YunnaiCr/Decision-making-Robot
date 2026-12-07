@@ -27,9 +27,24 @@ from .models import Candidate
 
 AMAP_BASE = "https://restapi.amap.com"
 TIMEOUT_S = 10
+# 一轮对话最多真的出网几次。个人 key 有日配额，不能由模型随意放大。
+MAX_CALLS_PER_RUN = 60
 
 # url -> 解析好的 JSON
 Transport = Callable[[str], dict[str, Any]]
+
+_outbound = 0
+
+
+def begin_run() -> None:
+    """新一轮对话开始：出网计数归零。"""
+    global _outbound
+    _outbound = 0
+
+
+def call_count() -> int:
+    """这一轮真正发出去的 HTTP 请求数（注入 transport 的离线调用不算）。"""
+    return _outbound
 
 
 class SourceError(Exception):
@@ -68,6 +83,13 @@ def _redact(text: str) -> str:
 def _fetch(url: str, transport: Transport | None = None) -> dict[str, Any]:
     if transport is not None:
         return transport(url)
+
+    global _outbound
+    if _outbound >= MAX_CALLS_PER_RUN:
+        raise SourceError(
+            "rate_limit", f"本轮外部请求已达上限 {MAX_CALLS_PER_RUN} 次，换个思路或直接用手上的数据"
+        )
+    _outbound += 1
 
     try:
         with urllib.request.urlopen(url, timeout=TIMEOUT_S) as response:
@@ -180,7 +202,6 @@ def amap_route(
         params["city"] = options["city"]
         params["cityd"] = options.get("cityd") or options["city"]
         params["strategy"] = options.get("strategy", 0)
-        params["nightflag"] = 0
         for name in ("date", "time"):
             if options.get(name):
                 params[name] = options[name]
