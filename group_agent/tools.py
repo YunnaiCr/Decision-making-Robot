@@ -29,6 +29,7 @@ from typing import Any, Callable
 from pydantic import ValidationError
 
 from . import classify, geo, sources
+from .sources import ROUTE_MODES, normalize_mode
 from .models import (
     ActionRequest,
     Candidate,
@@ -363,7 +364,11 @@ def nearby_options(
     open_to: int | None = None,
     min_score: float | None = None,
 ) -> list[Candidate]:
-    """从某个候选出发、路上不超过 max_travel_min 分钟的候选，按远近排序。"""
+    """从某个候选出发、按步行估算路上不超过 max_travel_min 分钟的候选，按远近排序。
+
+    分钟数：有坐标按步行速度算，没有就查注入的实测路程表。
+    候选池 = 本轮注入的池 + 已查回的远程候选。
+    """
     if from_option_id not in places_by_id():
         raise ToolError("not_found", f"没有这个候选: {from_option_id}")
     max_travel_min = _as_int(max_travel_min, "max_travel_min", minimum=0)
@@ -430,7 +435,7 @@ def distance(
         return {
             "from": origin.place_id,
             "to": target.place_id,
-            "km": 0.0,
+            "distance_km": 0.0,
             "minutes": 0,
             "mode": mode,
             "source": "same",
@@ -444,9 +449,10 @@ def distance(
         return {
             "from": origin.place_id,
             "to": target.place_id,
-            "km": None,
+            "distance_km": None,
             "minutes": measured,
-            "mode": mode,
+            # 实测表只有分钟数，不知道当时用的什么方式；回显请求的 mode 会被读成事实
+            "mode": None,
             "source": "fixture",
         }
 
@@ -455,7 +461,7 @@ def distance(
         return {
             "from": origin.place_id,
             "to": target.place_id,
-            "km": km,
+            "distance_km": km,
             "minutes": geo.minutes_for(km, mode),
             "mode": mode,
             "source": "coords",
@@ -465,18 +471,16 @@ def distance(
         return {
             "from": origin.place_id,
             "to": target.place_id,
-            "km": None,
+            "distance_km": None,
             "minutes": measured,
-            "mode": mode,
+            # 实测表只有分钟数，不知道当时用的什么方式；回显请求的 mode 会被读成事实
+            "mode": None,
             "source": "fixture",
         }
 
     raise ToolError(
         "not_found", f"{origin.place_id} → {target.place_id} 既没有坐标也没有实测路程"
     )
-
-
-ROUTE_MODES = ("driving", "walking", "transit", "bicycling")
 
 
 def _lnglat(option: Candidate) -> str | None:
@@ -525,9 +529,27 @@ def route(
     waypoint_ids: list[str] | None = None,
     context: ToolContext | None = None,
 ) -> dict[str, Any]:
-    """真实路径规划：driving / walking / transit / bicycling，返回距离和耗时。"""
+    """真实路径规划：driving / walking / transit / bicycling，返回距离和耗时。
+
+    mode 也认 walk / car / bike 这套口语写法（返回的 mode 是规范名）。
+    """
+    mode = normalize_mode(mode)
     if mode not in ROUTE_MODES:
         raise ToolError("bad_args", f"mode 只能是 {' / '.join(ROUTE_MODES)}，收到 {mode!r}")
+
+    # 起终点相同：和 distance() 保持一致，0 公里 0 分钟，不必去问高德
+    if from_option_id == to_option_id:
+        return {
+            "from": from_option_id,
+            "to": to_option_id,
+            "mode": mode,
+            "distance_km": 0.0,
+            "minutes": 0,
+            "walk_distance_m": 0,
+            "cost": None,
+            "steps": 0,
+            "source": "same",
+        }
 
     start_id, start = _endpoint(from_option_id, context)
     end_id, end = _endpoint(to_option_id, context)
@@ -564,16 +586,32 @@ def route(
     }
 
 
+# measure 的出行方式词表：和 route 一样认 walk / car，另加直线。
+MEASURE_MODES = {"straight": 0, "line": 0, "walk": 3, "walking": 3, "car": 1, "driving": 1}
+
+
 def measure(
     from_option_ids: list[str],
     to_option_id: str,
-    measure_type: int = 1,
+    mode: str = "walk",
+    measure_type: int | None = None,
     context: ToolContext | None = None,
 ) -> list[dict[str, Any]]:
-    """一个终点、多个起点的距离测量。type 0=直线 1=驾车 3=步行。"""
-    measure_type = _as_int(measure_type, "measure_type", minimum=0)
-    if measure_type not in (0, 1, 3):
-        raise ToolError("bad_args", "measure_type 只能是 0 / 1 / 3")
+    """一个终点、多个起点的距离测量：一次请求测一批。
+
+    mode：walk（步行，默认）/ car（驾车）/ straight（直线）。
+    measure_type（0 直线 1 驾车 3 步行）是旧参数，给了就以它为准。
+    """
+    if measure_type is not None:
+        measure_type = _as_int(measure_type, "measure_type", minimum=0)
+        if measure_type not in (0, 1, 3):
+            raise ToolError("bad_args", "measure_type 只能是 0 / 1 / 3")
+    elif mode not in MEASURE_MODES:
+        raise ToolError(
+            "bad_args", f"mode 只能是 {' / '.join(MEASURE_MODES)}，收到 {mode!r}"
+        )
+    else:
+        measure_type = MEASURE_MODES[mode]
 
     _, end = _endpoint(to_option_id, context)
 
@@ -599,6 +637,7 @@ def measure(
                 "to": to_option_id,
                 "distance_km": round(row["distance_m"] / 1000, 2),
                 "minutes": minutes,
+                "source": "amap",
             }
         )
     return measured
@@ -631,10 +670,21 @@ def locate(name: str, city: str, context: ToolContext | None = None) -> dict[str
     }
 
 
+# 「今天」按北京时间算：部署在 UTC 机器上时，0–8 点不能差一天。
+BEIJING_TZ = datetime.timezone(datetime.timedelta(hours=8))
+
+
+def _today_in_beijing() -> datetime.date:
+    return datetime.datetime.now(BEIJING_TZ).date()
+
+
 def calendar(days: int = 7) -> dict[str, Any]:
-    """今天是几号、星期几，以及往后几天的日期。用来把“周六”落成具体日期。"""
+    """今天是几号、星期几，以及往后几天的日期。用来把“周六”落成具体日期。
+
+    「今天」按北京时间算，不受进程时区影响。
+    """
     days = _as_int(days, "days", minimum=1, maximum=30)
-    today = datetime.date.today()
+    today = _today_in_beijing()
     names = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
     rows = []
@@ -845,7 +895,7 @@ TOOL_SPECS = [
     ToolSpec("alternatives", "同品类的其他候选，排除这一个，被否掉时换一个", "list[Candidate]"),
     ToolSpec(
         "nearby_options",
-        "从某个候选出发、路上不超过 max_travel_min 分钟的候选，按远近排序",
+        "从某个候选出发、按步行估算 max_travel_min 分钟内可达的候选（池 = 注入的池 + 已查回的远程），按远近排序",
         "list[Candidate]",
     ),
     ToolSpec("check_open", "某个候选在指定时段是否可用；没有时间数据时 open 为 null", "{open, window, reason}"),
@@ -856,18 +906,18 @@ TOOL_SPECS = [
     ),
     ToolSpec(
         "distance",
-        "两点之间的距离和耗时：有坐标按坐标算（straight-line × 出行方式），没有就退回实测路程",
-        "{km, minutes, source}",
+        "两点之间的距离和耗时：有坐标按坐标算（straight-line × 出行方式），没有就退回实测路程；实测路程不知道出行方式，mode 为 null",
+        "{distance_km, minutes, mode, source}",
     ),
     ToolSpec(
         "route",
-        "真实路径规划（高德）：driving / walking / transit / bicycling，返回公里数和分钟数",
-        "{distance_km, minutes, cost, steps}",
+        "真实路径规划（高德）：driving / walking / transit / bicycling（也认 walk / car / bike），返回公里数和分钟数；driving 的 cost 是打车估价、transit 的是票价，换乘段数叫 segments",
+        "{distance_km, minutes, cost, steps 或 segments}",
     ),
     ToolSpec(
         "measure",
-        "一个终点、多个起点的距离测量（高德 /v3/distance）：0 直线 / 1 驾车 / 3 步行",
-        "list[{from, to, distance_km, minutes}]",
+        "一个终点、多个起点的批量测距（高德 /v3/distance），一次请求测一批：mode = walk（默认）/ car / straight；measure_type 已弃用",
+        "list[{from, to, distance_km, minutes, source}]",
     ),
     ToolSpec(
         "locate",

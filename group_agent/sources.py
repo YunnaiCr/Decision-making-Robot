@@ -63,6 +63,7 @@ def _redact(text: str) -> str:
 def _fetch(url: str, transport: Transport | None = None) -> dict[str, Any]:
     if transport is not None:
         return transport(url)
+
     try:
         with urllib.request.urlopen(url, timeout=TIMEOUT_S) as response:
             return json.loads(response.read().decode("utf-8"))
@@ -102,6 +103,20 @@ def amap_weather(
 
 ROUTE_MODES = ("driving", "walking", "transit", "bicycling")
 
+# 工具层用 walk / car / bike 这套词，高德接口用 walking / driving / bicycling。
+# 两套词都认，但对外只报规范化之后的名字。
+MODE_ALIASES = {
+    "walk": "walking",
+    "car": "driving",
+    "taxi": "driving",
+    "bike": "bicycling",
+    "bus": "transit",
+}
+
+def normalize_mode(mode: str) -> str:
+    """把 walk / car / bike 这类口语写法收敛成接口用的规范名。"""
+    return MODE_ALIASES.get(mode, mode)
+
 
 def amap_route(
     mode: str,
@@ -118,6 +133,7 @@ def amap_route(
     - transit: city（必填）、cityd、strategy、date、time
     - walking / bicycling: 无
     """
+    mode = normalize_mode(mode)
     if mode not in ROUTE_MODES:
         raise SourceError("bad_args", f"mode 只能是 {' / '.join(ROUTE_MODES)}")
 
@@ -160,11 +176,11 @@ def amap_route(
 def amap_measure(
     origins: list[str],
     destination: str,
-    measure_type: int = 1,
+    measure_type: int = 3,
     key: str | None = None,
     transport: Transport | None = None,
 ) -> list[dict[str, Any]]:
-    """距离测量：一个终点、多个起点。measure_type 0=直线 1=驾车 3=步行。"""
+    """距离测量：一个终点、多个起点。measure_type 0=直线 1=驾车 3=步行（默认步行）。"""
     if not origins:
         raise SourceError("bad_args", "origins 不能是空的")
     if measure_type not in (0, 1, 3):

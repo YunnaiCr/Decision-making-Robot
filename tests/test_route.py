@@ -205,6 +205,7 @@ def test_measure_tool_returns_one_row_per_origin(monkeypatch):
     assert rows[0]["distance_km"] == 9.35
     assert rows[0]["minutes"] == 20
     assert rows[1]["minutes"] == 122
+    assert all(row["source"] == "amap" for row in rows)
 
 
 def test_measure_rejects_unknown_type():
@@ -223,3 +224,67 @@ def test_measure_without_duration_leaves_minutes_empty(monkeypatch):
     rows = tools.measure(["amap-r1"], "amap-r2", measure_type=0)
     assert rows[0]["distance_km"] == 9.36
     assert rows[0]["minutes"] is None
+
+
+def test_route_same_place_is_zero_minutes():
+    """同一件事不能两个工具两个答案：route 和 distance 都返回 0。"""
+    data = tools.route("p001", "p001")
+    assert data["minutes"] == 0
+    assert data["distance_km"] == 0.0
+    assert data["source"] == "same"
+
+
+def test_route_accepts_colloquial_mode(monkeypatch):
+    register(monkeypatch)
+    seen = {}
+
+    def fake_route(mode, origin, destination, **options):
+        seen["mode"] = mode
+        return {
+            "mode": mode,
+            "distance_m": 1000,
+            "duration_s": 600,
+            "walk_distance_m": None,
+            "cost": None,
+            "steps": 1,
+        }
+
+    monkeypatch.setattr(sources, "amap_route", fake_route)
+    data = tools.route("amap-r1", "amap-r2", mode="walk")
+    assert seen["mode"] == "walking"
+    assert data["mode"] == "walking"
+
+
+def test_measure_defaults_to_walking(monkeypatch):
+    """不传方式时按步行算，和高德 type=3 对齐。"""
+    register(monkeypatch)
+    seen = {}
+
+    def fake_measure(origins, destination, measure_type=3):
+        seen["measure_type"] = measure_type
+        return [{"distance_m": 1000, "duration_s": 600}]
+
+    monkeypatch.setattr(sources, "amap_measure", fake_measure)
+    tools.measure(["amap-r1"], "amap-r2")
+    assert seen["measure_type"] == 3
+
+
+def test_measure_accepts_mode_words(monkeypatch):
+    register(monkeypatch)
+    seen = {}
+
+    def fake_measure(origins, destination, measure_type=3):
+        seen["measure_type"] = measure_type
+        return [{"distance_m": 1000, "duration_s": 600}]
+
+    monkeypatch.setattr(sources, "amap_measure", fake_measure)
+    tools.measure(["amap-r1"], "amap-r2", mode="walk")
+    assert seen["measure_type"] == 3
+    tools.measure(["amap-r1"], "amap-r2", mode="car")
+    assert seen["measure_type"] == 1
+
+
+def test_measure_rejects_unknown_mode():
+    with pytest.raises(ToolError) as caught:
+        tools.measure(["amap-r1"], "amap-r2", mode="fly")
+    assert caught.value.kind == "bad_args"

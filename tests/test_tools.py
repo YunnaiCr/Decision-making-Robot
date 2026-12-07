@@ -16,6 +16,7 @@ from group_agent.models import (
     PlannerDecision,
     Slot,
 )
+from group_agent import sources, tools
 from group_agent.orchestrator import run
 from group_agent.tools import (
     TOOLS,
@@ -333,6 +334,16 @@ def test_describe_tools_matches_real_signatures():
             assert name in text
             if param.default is not inspect.Parameter.empty:
                 assert f"{name}={param.default!r}" in text
+
+
+def test_route_modes_is_defined_once():
+    """T18：词表只在 sources 定义，tools 直接引用，别维护两份。"""
+    assert tools.ROUTE_MODES is sources.ROUTE_MODES
+
+
+def test_nearby_description_says_walking():
+    """T9：默认步行后半径口径变了，工具说明里要能读到「步行」。"""
+    assert "步行" in describe_tools()
 
 
 def test_remote_tools_go_through_dispatch_when_patched(monkeypatch):
