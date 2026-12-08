@@ -195,3 +195,31 @@ def test_tool_rejects_empty_question():
     observation = dispatch(ActionRequest(tool="research", arguments={"question": "  "}))
     assert observation.ok is False
     assert observation.error.kind == "bad_args"
+
+
+def test_citations_are_capped_at_limit(monkeypatch):
+    """引用集合不能无限长：它整段进状态，也整段进提示词。"""
+    monkeypatch.setenv("RESEARCH_API_KEY", "k")
+    data = {
+        "choices": [{"message": {"content": "答案。"}}],
+        "citations": [f"https://example.com/{i}" for i in range(5)],
+        "search_results": [
+            {"title": f"页{i}", "url": f"https://example.com/{i}"} for i in range(5)
+        ],
+    }
+    out = research.ask("x", limit=2, transport=lambda *args: data)
+    assert out["citations"] == ["https://example.com/0", "https://example.com/1"]
+    assert len(out["sources"]) == 2
+
+
+def test_citation_cap_never_drops_a_shown_source(monkeypatch):
+    """cap 之后，模型看到的每一条 source 仍然必须能引用，否则会被护栏误杀。"""
+    monkeypatch.setenv("RESEARCH_API_KEY", "k")
+    data = {
+        "choices": [{"message": {"content": "答案。"}}],
+        "citations": [f"https://example.com/{i}" for i in range(5)],
+        "search_results": [{"title": "最后一页", "url": "https://example.com/4"}],
+    }
+    out = research.ask("x", limit=2, transport=lambda *args: data)
+    assert len(out["citations"]) == 2
+    assert {item["url"] for item in out["sources"]} <= set(out["citations"])

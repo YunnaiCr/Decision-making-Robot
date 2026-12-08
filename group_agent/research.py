@@ -144,11 +144,11 @@ def _normalize(provider: str, data: dict[str, Any], limit: int) -> dict[str, Any
             message = choices[0].get("message") or {}
             content = _text(message.get("content"))
         raw_sources = data.get("search_results") or []
-        citations = [str(url) for url in data.get("citations") or [] if _text(url)]
+        raw_citations = [str(url) for url in data.get("citations") or [] if _text(url)]
     else:
         content = _text(data.get("answer"))
         raw_sources = data.get("results") or []
-        citations = []
+        raw_citations = []
 
     answer = content[:MAX_ANSWER_CHARS]
     if not answer:
@@ -173,9 +173,16 @@ def _normalize(provider: str, data: dict[str, Any], limit: int) -> dict[str, Any
         if len(sources) >= limit:
             break
 
-    for url in sources:
-        if url["url"] not in citations:
-            citations.append(url["url"])
+    # 引用集合 = 来源页的 URL + 服务商自己给的 citations，去重后裁到 limit。
+    # 来源页先排：模型看到的每一条 source 都必须能引用，cap 不能把它们裁掉。
+    citations: list[str] = []
+    for item in sources:
+        if item["url"] not in citations:
+            citations.append(item["url"])
+    for url in raw_citations:
+        if url not in citations:
+            citations.append(url)
+    citations = citations[:limit]
 
     return {
         "answer": answer,
