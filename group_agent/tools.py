@@ -902,7 +902,9 @@ def _match_score(name: str, option: Candidate, hint: str) -> float:
         score = 0.0
     elif want == got:
         score = 0.9
-    elif want in got or got in want:
+    elif len(want) >= 3 and (want in got or got in want):
+        # 子串只对有长度的名字算数：两个字的「西单」几乎能撞上任何带它的店，
+        # 短名退回相似度，别让阈值形同虚设
         score = 0.8
     else:
         score = difflib.SequenceMatcher(None, want, got).ratio() * 0.8
@@ -940,7 +942,6 @@ def find_place(
     except sources.SourceError as exc:
         raise _tool_error(exc) from exc
 
-    remember_remote(found)
     hint = _name_key(address_hint)
     scored = [
         (_match_score(name, option, hint), order, option)
@@ -955,6 +956,9 @@ def find_place(
             "not_found",
             f"高德没有足够接近「{name}」的候选{closest}；换个关键词、加地址线索，或者 ask",
         )
+    # 只登记过了阈值的候选：没匹配上的也被后续 catalog / search_options 看见，
+    # 等于把「未核实」的东西混进了候选池。
+    remember_remote(matched)
     return matched
 
 

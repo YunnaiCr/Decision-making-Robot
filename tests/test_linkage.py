@@ -170,3 +170,20 @@ def test_web_then_amap_then_final(monkeypatch):
     # 高德候选带着结构化价格，网页上的 22:00 没有被塞进候选
     assert found[0].price_per_person == 45
     assert found[0].open_min is None
+
+
+def test_unmatched_results_stay_out_of_the_pool(monkeypatch):
+    """没过阈值的结果不进候选池：它只是搜索噪声，不该被 catalog 看见。"""
+    patch_amap(monkeypatch, place("amap-ok", "测试地点"), place("amap-noise", "完全无关的地方"))
+    tools.find_place("测试地点", "北京")
+    index = tools.places_by_id()
+    assert "amap-ok" in index
+    assert "amap-noise" not in index
+
+
+def test_short_name_does_not_match_by_substring(monkeypatch):
+    """两个字的查询不再靠子串白拿 0.8：撞不上就是 not_found。"""
+    patch_amap(monkeypatch, place("amap-x", "完全无关的地方"))
+    with pytest.raises(ToolError) as caught:
+        tools.find_place("西单", "北京")
+    assert caught.value.kind == "not_found"
