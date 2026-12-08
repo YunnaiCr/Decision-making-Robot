@@ -5,7 +5,14 @@
 - transit：`route.transits[0]`，多个换乘方案，取第一个，带票价和步行距离
 - bicycling：**v4** 接口，用 `errcode` 而不是 `status`，数据在 `data.paths[0]`
 
-统一输出：distance_m / duration_s / walk_distance_m / cost / steps
+统一输出：distance_m / duration_s / walk_distance_m / cost / 分段数
+
+几条有意为之的简化：
+- `paths[]` / `transits[]` 按推荐排序，这里**只取第一条**；最便宜、少换乘的方案
+  暂时拿不到，字段也没打算表达「还有别的方案」。
+- `steps` 是路径的分段数；公交的换乘段数单独叫 `segments`，两者含义不同，
+  不要混用。
+- `cost` 在 driving 里是打车估价（`taxi_cost`），在 transit 里是票价。
 """
 
 from typing import Any
@@ -40,7 +47,10 @@ def _first(items: Any) -> dict[str, Any] | None:
 
 
 def parse(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """按出行方式解析响应，返回统一的 dict。"""
+    """按出行方式解析响应，返回统一的 dict。
+
+    多方案响应只取推荐的第一条（见模块说明），不在这里展开全部方案。
+    """
     if mode == "bicycling":
         return _parse_bicycling(payload)
     if mode == "transit":
@@ -64,7 +74,8 @@ def _parse_path_mode(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
         "distance_m": distance,
         "duration_s": duration,
         "walk_distance_m": distance if mode == "walking" else None,
-        "cost": None,
+        # 驾车的 cost 是高德给的车费估价，不是票价；步行 / 骑行没有
+        "cost": _float(route.get("taxi_cost")) if mode == "driving" else None,
         "steps": _steps(path),
     }
 
@@ -86,13 +97,17 @@ def _parse_transit(payload: dict[str, Any]) -> dict[str, Any]:
         "duration_s": duration,
         "walk_distance_m": _int(transit.get("walking_distance")),
         "cost": _float(transit.get("cost")),
-        "steps": len(transit.get("segments") or []),
-        "night": str(transit.get("nightflag", "0")) == "1",
+        # 换乘段数，和路径的 steps 不是一回事
+        "segments": len(transit.get("segments") or []),
     }
 
 
 def parse_measure(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """距离测量：results[] 里每一项是一个起点到终点的距离。"""
+    """距离测量：results[] 里每一项是一个起点到终点的距离。
+
+    `origin_id` 是请求里起点的下标，必须保留：上游少返回一条时，靠它才能
+    发现并报错，而不是把后面的结果整体前移、张冠李戴。
+    """
     results = payload.get("results") or []
     if not results:
         raise RoutePayloadError("距离测量响应里没有 results")
@@ -102,8 +117,12 @@ def parse_measure(payload: dict[str, Any]) -> list[dict[str, Any]]:
         distance = _int(item.get("distance"))
         if distance is None:
             raise RoutePayloadError("距离测量缺少 distance")
+        origin_id = _int(item.get("origin_id"))
+        if origin_id is None:
+            raise RoutePayloadError("距离测量缺少 origin_id")
         rows.append(
             {
+                "origin_id": origin_id,
                 "distance_m": distance,
                 "duration_s": _int(item.get("duration")),
             }

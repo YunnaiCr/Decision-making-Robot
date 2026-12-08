@@ -112,3 +112,74 @@ def test_weather_tool_reports_unavailable(monkeypatch):
     assert observation.ok is False
     assert observation.error.kind == "unavailable"
     assert "AMAP_KEY" in observation.error.message
+
+
+# --- 失败分类与重试 -------------------------------------------------------
+
+
+class FakeResponse:
+    def __init__(self, body: bytes) -> None:
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self) -> bytes:
+        return self.body
+
+
+def test_html_response_is_upstream_not_bad_args(monkeypatch):
+    """网关回限流页 / 维护页（HTML）时，不能读成「模型参数写错了」。"""
+    monkeypatch.setenv("AMAP_KEY", "k")
+    monkeypatch.setattr(
+        sources.urllib.request,
+        "urlopen",
+        lambda url, timeout: FakeResponse(b"<html><body>429</body></html>"),
+    )
+    observation = dispatch(ActionRequest(tool="weather", arguments={"city": "北京"}))
+    assert observation.ok is False
+    assert observation.error.kind == "upstream"
+    assert "JSON" in observation.error.message
+
+
+def test_network_error_is_retried_once(monkeypatch):
+    """第一次网络抖动、第二次成功：最终应该 ok，且真的请求了两次。"""
+    monkeypatch.setenv("AMAP_KEY", "k")
+    calls: list[int] = []
+
+    def flaky(url, timeout):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("网络抖了一下")
+        return FakeResponse(json.dumps(LIVE).encode("utf-8"))
+
+    monkeypatch.setattr(sources.urllib.request, "urlopen", flaky)
+    observation = dispatch(ActionRequest(tool="weather", arguments={"city": "北京"}))
+    assert observation.ok is True, observation.error
+    assert len(calls) == 2
+
+
+def test_outbound_budget_returns_rate_limit(monkeypatch):
+    """一轮里真正出网的次数有上限，超了报 rate_limit。"""
+    monkeypatch.setenv("AMAP_KEY", "k")
+    monkeypatch.setattr(
+        sources.urllib.request,
+        "urlopen",
+        lambda url, timeout: FakeResponse(json.dumps(LIVE).encode("utf-8")),
+    )
+    sources.begin_run()
+    for _ in range(sources.MAX_CALLS_PER_RUN):
+        sources.amap_weather("北京")
+    assert sources.call_count() == sources.MAX_CALLS_PER_RUN
+
+    with pytest.raises(SourceError) as caught:
+        sources.amap_weather("北京")
+    assert caught.value.kind == "rate_limit"
+
+    # 工具层映射后仍然是 rate_limit
+    observation = dispatch(ActionRequest(tool="weather", arguments={"city": "上海"}))
+    assert observation.ok is False
+    assert observation.error.kind == "rate_limit"

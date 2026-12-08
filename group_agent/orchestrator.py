@@ -14,6 +14,7 @@ from . import llm, privacy
 from .models import (
     Anchor,
     ActionRequest,
+    AnswerDraft,
     Candidate,
     ChatLog,
     Constraint,
@@ -204,6 +205,49 @@ def render_rejection(result: VerificationResult) -> str:
     return "；".join(parts)
 
 
+def external_sources(state: GroupState) -> tuple[bool, set[str]]:
+    """本轮有没有联网事实（research / fetch_page），以及它给过哪些来源 URL。
+
+    fetch_page 也算：读到的页面本身就是证据，允许 answer 引用它。
+    """
+    found = False
+    urls: set[str] = set()
+    for key, value in state.facts.items():
+        if not isinstance(value, dict):
+            continue
+        if key.startswith("research "):
+            found = True
+            for url in value.get("citations") or []:
+                if isinstance(url, str) and url:
+                    urls.add(url)
+        elif key.startswith("fetch_page "):
+            found = True
+            for field in ("url", "requested_url"):
+                url = value.get(field)
+                if isinstance(url, str) and url:
+                    urls.add(url)
+    return found, urls
+
+
+def answer_problem(state: GroupState, answer: AnswerDraft | None) -> str:
+    """直接回答的护栏：先查过、引用不编。返回空串表示通过。
+
+    answer 不经过校验器，所以至少守住两条：没有 research 事实不许答；
+    引用的 URL 必须真的出现在 research 结果里。
+    """
+    if answer is None:
+        return "kind=answer 缺少 answer"
+    found, known = external_sources(state)
+    if not found:
+        return "还没有联网结果，不能直接回答；先调用 research（或 fetch_page）"
+    if known and not answer.citations:
+        return "直接回答必须带 citations，且只能引用 research / fetch_page 给出的来源"
+    unknown = [url for url in answer.citations if url not in known]
+    if unknown:
+        return f"引用了联网结果里没有的来源: {unknown[:3]}"
+    return ""
+
+
 def candidates_by_id(state: GroupState) -> dict[str, Candidate]:
     """place_id 到候选的索引，校验器查标签用。"""
     return {
@@ -371,6 +415,20 @@ def _run(
                 status="needs_input",
                 message=decision.reason or "还差一点信息",
                 questions=decision.questions,
+            )
+
+        if decision.kind == "answer":
+            problem = answer_problem(state, decision.answer)
+            if problem:
+                # 和方案被驳回一样回灌，下一轮模型能看到原因
+                state.rejections.append(problem)
+                continue
+            return FinalPlan(
+                status="answered",
+                date=state.date,
+                participants=list(state.participants),
+                message=decision.answer.text,
+                citations=list(decision.answer.citations),
             )
 
         if decision.kind == "final":

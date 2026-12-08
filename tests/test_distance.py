@@ -30,7 +30,9 @@ def test_distance_falls_back_to_measured_minutes():
     data = tools.distance("p001", "p003")
     assert data["source"] == "fixture"
     assert data["minutes"] == 8
-    assert data["km"] is None
+    assert data["distance_km"] is None
+    # 实测表只有分钟数，没有出行方式；回显请求的 walk 会被读成事实
+    assert data["mode"] is None
 
 
 def test_distance_same_place_is_zero():
@@ -41,7 +43,7 @@ def test_distance_from_coordinates():
     register_pair()
     data = tools.distance("amap-d1", "amap-d2")
     assert data["source"] == "coords"
-    assert 8 <= data["km"] <= 10
+    assert 8 <= data["distance_km"] <= 10
     assert data["minutes"] > 0
 
 

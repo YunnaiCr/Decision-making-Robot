@@ -27,18 +27,51 @@ from .models import Candidate
 
 AMAP_BASE = "https://restapi.amap.com"
 TIMEOUT_S = 10
+# 一轮对话最多真的出网几次。个人 key 有日配额，不能由模型随意放大。
+MAX_CALLS_PER_RUN = 60
 
 # url -> 解析好的 JSON
 Transport = Callable[[str], dict[str, Any]]
 
+_outbound = 0
+
+
+def begin_run() -> None:
+    """新一轮对话开始：出网计数归零。"""
+    global _outbound
+    _outbound = 0
+
+
+def call_count() -> int:
+    """这一轮真正发出去的 HTTP 请求数（注入 transport 的离线调用不算）。"""
+    return _outbound
+
+
+def reserve_call() -> None:
+    """占一次出网额度。真正发请求前调用；超额抛 rate_limit。
+
+    其它数据源（比如联网研究）也走这里，预算才是整轮共享的。
+    """
+    global _outbound
+    if _outbound >= MAX_CALLS_PER_RUN:
+        raise SourceError(
+            "rate_limit", f"本轮外部请求已达上限 {MAX_CALLS_PER_RUN} 次，换个思路或直接用手上的数据"
+        )
+    _outbound += 1
+
 
 class SourceError(Exception):
-    """外部数据源失败。kind 和 ErrorInfo 的取值保持一致。"""
+    """外部数据源失败。kind 和 ErrorInfo 的取值保持一致。
 
-    def __init__(self, kind: str, message: str) -> None:
+    retryable 表示换个时机再发一次可能成功（网络抖动、网关临时故障）。
+    tools 映射成 ToolError 时会透传，dispatch 才有机会重试。
+    """
+
+    def __init__(self, kind: str, message: str, retryable: bool = False) -> None:
         super().__init__(message)
         self.kind = kind
         self.message = message
+        self.retryable = retryable
 
 
 def _key(explicit: str | None = None) -> str:
@@ -63,12 +96,22 @@ def _redact(text: str) -> str:
 def _fetch(url: str, transport: Transport | None = None) -> dict[str, Any]:
     if transport is not None:
         return transport(url)
+
+    reserve_call()
+
     try:
         with urllib.request.urlopen(url, timeout=TIMEOUT_S) as response:
-            return json.loads(response.read().decode("utf-8"))
+            body = response.read()
     except OSError as exc:
         # 不要链上原始异常：HTTPError 的 traceback 里带着完整 URL（含 key）
-        raise SourceError("upstream", f"请求高德失败: {_redact(str(exc))}") from None
+        raise SourceError(
+            "upstream", f"请求高德失败: {_redact(str(exc))}", retryable=True
+        ) from None
+    try:
+        return json.loads(body.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        # 网关限流页、维护页都是 HTML：这是上游坏了，不是模型参数写错
+        raise SourceError("upstream", f"响应不是 JSON: {_redact(str(exc))}") from None
 
 
 def _check(data: dict[str, Any]) -> None:
@@ -102,6 +145,30 @@ def amap_weather(
 
 ROUTE_MODES = ("driving", "walking", "transit", "bicycling")
 
+# 工具层用 walk / car / bike 这套词，高德接口用 walking / driving / bicycling。
+# 两套词都认，但对外只报规范化之后的名字。
+MODE_ALIASES = {
+    "walk": "walking",
+    "car": "driving",
+    "taxi": "driving",
+    "bike": "bicycling",
+    "bus": "transit",
+}
+
+# 每个方式允许的额外参数。未知键直接报错，别让 citys= 这种拼写错误
+# 拖到最后报一个看不懂的「公交需要 city」。
+_OPTION_KEYS = {
+    "driving": {"strategy", "waypoints"},
+    "transit": {"city", "cityd", "strategy", "date", "time"},
+    "walking": set(),
+    "bicycling": set(),
+}
+
+
+def normalize_mode(mode: str) -> str:
+    """把 walk / car / bike 这类口语写法收敛成接口用的规范名。"""
+    return MODE_ALIASES.get(mode, mode)
+
 
 def amap_route(
     mode: str,
@@ -117,9 +184,20 @@ def amap_route(
     - driving: strategy、waypoints（"lng,lat;lng,lat"）
     - transit: city（必填）、cityd、strategy、date、time
     - walking / bicycling: 无
+
+    其它键一律按参数错误处理。
     """
+    mode = normalize_mode(mode)
     if mode not in ROUTE_MODES:
         raise SourceError("bad_args", f"mode 只能是 {' / '.join(ROUTE_MODES)}")
+
+    unknown = set(options) - _OPTION_KEYS[mode]
+    if unknown:
+        allowed = "、".join(sorted(_OPTION_KEYS[mode])) or "没有额外参数"
+        raise SourceError(
+            "bad_args",
+            f"{mode} 不支持这些参数: {', '.join(sorted(unknown))}（可用: {allowed}）",
+        )
 
     params: dict[str, Any] = {"origin": origin, "destination": destination, "key": _key(key)}
 
@@ -132,7 +210,6 @@ def amap_route(
         params["city"] = options["city"]
         params["cityd"] = options.get("cityd") or options["city"]
         params["strategy"] = options.get("strategy", 0)
-        params["nightflag"] = 0
         for name in ("date", "time"):
             if options.get(name):
                 params[name] = options[name]
@@ -160,11 +237,11 @@ def amap_route(
 def amap_measure(
     origins: list[str],
     destination: str,
-    measure_type: int = 1,
+    measure_type: int = 3,
     key: str | None = None,
     transport: Transport | None = None,
 ) -> list[dict[str, Any]]:
-    """距离测量：一个终点、多个起点。measure_type 0=直线 1=驾车 3=步行。"""
+    """距离测量：一个终点、多个起点。measure_type 0=直线 1=驾车 3=步行（默认步行）。"""
     if not origins:
         raise SourceError("bad_args", "origins 不能是空的")
     if measure_type not in (0, 1, 3):

@@ -16,9 +16,13 @@ from group_agent.models import (
 from group_agent.tools import ToolContext, ToolError, dispatch
 
 
-def test_calendar_starts_today():
+def test_calendar_starts_today_in_beijing():
     data = tools.calendar(7)
-    assert data["today"] == datetime.date.today().isoformat()
+    # 「今天」按北京时间算，和进程本地时区无关
+    beijing_today = datetime.datetime.now(
+        datetime.timezone(datetime.timedelta(hours=8))
+    ).date()
+    assert data["today"] == beijing_today.isoformat()
     assert len(data["days"]) == 7
     assert data["days"][0]["date"] == data["today"]
     assert data["days"][0]["weekday"] == data["today_weekday"]
@@ -128,7 +132,8 @@ def test_distance_prefer_measured_wins_over_coords():
     data = tools.distance("p001", "p003", prefer="measured")
     assert data["source"] == "fixture"
     assert data["minutes"] == 8
-    assert set(data) == {"from", "to", "km", "minutes", "mode", "source"}
+    assert set(data) == {"from", "to", "distance_km", "minutes", "mode", "source"}
+    assert data["mode"] is None
 
 
 def test_distance_rejects_unknown_prefer():
