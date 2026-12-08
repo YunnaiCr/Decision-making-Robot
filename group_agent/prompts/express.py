@@ -1,7 +1,8 @@
 """表达层提示词：把结构化方案改写成群里能发的话。
 
-除了提示词，这里还有一个纯函数 `lint_message`：
-现有 orchestrator.express() 已调用检查器，但它只是数字字符串和格式检查，不是语义审查。
+除了提示词，这里还有一组纯函数：`lint_message` 给方案用（数字 + 形状），
+拆开的 `lint_digits` / `lint_shape` 给不走方案的其他出口用（比如直接回答，它
+没有事实集可以对数字，只能查形状）。这些只是字符串和格式检查，不是语义审查。
 允许模型提出明确标为建议或可能性的提醒；这里只调整提示词、示例及边界说明。
 """
 
@@ -138,17 +139,15 @@ def facts_digits(facts: dict[str, Any]) -> set[str]:
     return known
 
 
-def lint_message(
-    facts: dict[str, Any], message: str, max_sentences: int = MAX_SENTENCES
-) -> list[str]:
-    """做有限的数字字符串和格式检查，空列表仅表示没有命中这些检查。
+# 直接回答是一段建议，不是方案，句数上限比方案宽容两句；和 planning 的规则同数。
+MAX_ANSWER_SENTENCES = 6
 
-    不验证数字对应字段、中文数字/时间、事实语义、措辞、安全结论或建议质量。
-    例如人均与总价互换，或把时间写成错误的全中文时刻，都可能通过。
-    实际检查只有：
-    - 阿拉伯数字字符串必须出现在事实或人数中，不保证日期/时间/金额的含义正确
-    - 不许出现 None / null 这类空值
-    - 不许换行、不许超过 max_sentences 句
+
+def lint_shape(message: str, max_sentences: int = MAX_SENTENCES) -> list[str]:
+    """只查形状：空值、换行、句数。空列表仅表示没有命中这些检查。
+
+    直接回答用这一份：answer 没有方案那样的事实集可以对数字，但「一段能发群
+    的话」这个下限还是要守住。数字对不对交给 lint_digits。
     """
     problems: list[str] = []
     text = message.strip()
@@ -157,12 +156,34 @@ def lint_message(
     for token in _EMPTY_TOKENS:
         if token in text:
             problems.append(f"出现了空值 {token}")
-    known = facts_digits(facts)
-    for token in _DIGITS.findall(text):
-        if token not in known:
-            problems.append(f"数字 {token} 不在给定事实里")
     if "\n" in text:
         problems.append("不要换行")
     if len(_SENTENCE.findall(text)) > max_sentences:
         problems.append(f"超过 {max_sentences} 句")
     return problems
+
+
+def lint_digits(facts: dict[str, Any], message: str) -> list[str]:
+    """阿拉伯数字必须出现在事实或人数里。不保证数字对应的字段和含义正确。"""
+    known = facts_digits(facts)
+    return [
+        f"数字 {token} 不在给定事实里"
+        for token in _DIGITS.findall(message.strip())
+        if token not in known
+    ]
+
+
+def lint_message(
+    facts: dict[str, Any], message: str, max_sentences: int = MAX_SENTENCES
+) -> list[str]:
+    """数字 + 形状一起查，空列表仅表示没有命中这些检查。
+
+    不验证数字对应字段、中文数字/时间、事实语义、措辞、安全结论或建议质量。
+    例如人均与总价互换，或把时间写成错误的全中文时刻，都可能通过。
+    实际检查只有：
+    - 阿拉伯数字字符串必须出现在事实或人数中，不保证日期/时间/金额的含义正确
+    - 不许出现 None / null 这类空值
+    - 不许换行、不许超过 max_sentences 句
+    """
+    # 数字在前：和拆分之前的输出顺序保持一致，重试提示词里的措辞不变
+    return lint_digits(facts, message) + lint_shape(message, max_sentences)

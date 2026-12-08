@@ -42,6 +42,8 @@ from .verifier import PRICE_KEY, verify
 MAX_STEPS = 12
 # 方案被连续打回这么多次，判定为无解。
 MAX_REJECTIONS = 3
+# 直接回答被打回这么多次就收手。它不是方案，不能拿方案的无解阈值去算。
+MAX_ANSWER_FAILURES = 3
 
 
 def format_chat(chat: ChatLog) -> str:
@@ -111,6 +113,11 @@ def format_state(state: GroupState) -> str:
     if state.tool_failures:
         lines.append("工具失败过（换参数再试，不要重复同样的调用）：")
         for item in state.tool_failures:
+            lines.append("  - " + item)
+
+    if state.answer_failures:
+        lines.append("直接回答被打回过（补齐原因再答，或者改走 final）：")
+        for item in state.answer_failures:
             lines.append("  - " + item)
 
     if state.rejections:
@@ -230,22 +237,50 @@ def external_sources(state: GroupState) -> tuple[bool, set[str]]:
 
 
 def answer_problem(state: GroupState, answer: AnswerDraft | None) -> str:
-    """直接回答的护栏：先查过、引用不编。返回空串表示通过。
+    """直接回答的护栏：先查过、有来源、正文是一段能发群的话。返回空串表示通过。
 
-    answer 不经过校验器，所以至少守住两条：没有 research 事实不许答；
-    引用的 URL 必须真的出现在 research 结果里。
+    answer 不经过校验器，也不经过表达层，所以这里守住三件事：
+    本轮必须真的联网查过；必须给出可引用的来源，且引用全在其中；正文得先是
+    一段能发群的话（空值、换行、句数）。数字对不对这里不查——answer 没有方案
+    那样的事实集可以对照，查了只会误伤「2-3 个建议」这种写法。
     """
     if answer is None:
         return "kind=answer 缺少 answer"
     found, known = external_sources(state)
     if not found:
         return "还没有联网结果，不能直接回答；先调用 research（或 fetch_page）"
-    if known and not answer.citations:
+    if not known:
+        # 有 research 事实但一条来源都没给：等于没有可引用的东西，不能放行
+        return "本轮联网结果没有给出可引用的来源，不能直接回答；改用 final 或 ask"
+    if not answer.citations:
         return "直接回答必须带 citations，且只能引用 research / fetch_page 给出的来源"
     unknown = [url for url in answer.citations if url not in known]
     if unknown:
         return f"引用了联网结果里没有的来源: {unknown[:3]}"
-    return ""
+    return "；".join(
+        express_prompt.lint_shape(answer.text, express_prompt.MAX_ANSWER_SENTENCES)
+    )
+
+
+def answer_text(state: GroupState, answer: AnswerDraft) -> str:
+    """正文 + 没落到约束里的要求。
+
+    不带这一句，state.unknowns 会在回答里静默消失——表达层那条路就是因为这个
+    才把 open_questions 传过去的。模型自己已经提到的就不再补；补进去的换行要压掉，
+    否则我们刚查完「不要换行」，自己又加了一个。这一段是我们拼的，出群前先打码。
+    """
+    text = answer.text
+    missing: list[str] = []
+    for item in state.unknowns:
+        if not item or item in text:
+            continue
+        cleaned = item.replace("\n", " ").strip()
+        if cleaned:
+            missing.append(cleaned)
+    if not missing:
+        return text
+    notes = privacy.redact("；".join(missing[:3]))
+    return text.rstrip() + "（没确认：" + notes + "）"
 
 
 def candidates_by_id(state: GroupState) -> dict[str, Candidate]:
@@ -420,14 +455,20 @@ def _run(
         if decision.kind == "answer":
             problem = answer_problem(state, decision.answer)
             if problem:
-                # 和方案被驳回一样回灌，下一轮模型能看到原因
-                state.rejections.append(problem)
+                # 回答被打回不等于方案无解：单独记，不占用 rejections 的次数，
+                # 否则三次之后会返回「试了几次都不满足条件」这句误导人的结论。
+                state.answer_failures.append(problem)
+                if len(state.answer_failures) >= MAX_ANSWER_FAILURES:
+                    return FinalPlan(
+                        status="infeasible",
+                        message=f"直接回答没通过检查：{problem}",
+                    )
                 continue
             return FinalPlan(
                 status="answered",
                 date=state.date,
                 participants=list(state.participants),
-                message=decision.answer.text,
+                message=answer_text(state, decision.answer),
                 citations=list(decision.answer.citations),
             )
 

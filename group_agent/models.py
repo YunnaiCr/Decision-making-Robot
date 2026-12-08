@@ -175,6 +175,8 @@ class GroupState(BaseModel):
     next_id: int = 1
     rejections: list[str] = Field(default_factory=list)
     tool_failures: list[str] = Field(default_factory=list)
+    # 直接回答被打回的原因：和方案的 rejections 分开，答不上来不该把方案判成无解
+    answer_failures: list[str] = Field(default_factory=list)
 
 
 class FinalPlan(BaseModel):
