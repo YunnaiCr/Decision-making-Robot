@@ -22,6 +22,19 @@ def _isolated_remote_candidates(monkeypatch):
     monkeypatch.setattr(tools, "_remote", {})
 
 
+@pytest.fixture
+def offline_routes(monkeypatch):
+    calls = []
+
+    def route(mode, origin, destination, **options):
+        calls.append({"mode": mode, "origin": origin, "destination": destination, **options})
+        return {"distance_m": 1200, "duration_s": 900, "walk_distance_m": 1200,
+                "cost": None, "steps": 2}
+
+    monkeypatch.setattr(tools.sources, "amap_route", route)
+    return calls
+
+
 def _register_remote_candidates(state):
     tools.remember_remote([option for group in state.found.values() for option in group
                            if option.attrs.get("source") == "amap"])
@@ -141,7 +154,7 @@ def test_examples_cover_four_exits():
 @pytest.mark.parametrize("example", [example for example in planning.EXAMPLES
                                    if example["decision"]["kind"] == "act"],
                          ids=lambda example: example["case"])
-def test_example_tool_requests_run_offline(example, monkeypatch):
+def test_example_tool_requests_run_offline(example, monkeypatch, offline_routes):
     # External examples use injected fake sources, never credentials or a live network.
     from group_agent.models import Candidate
 
@@ -149,9 +162,10 @@ def test_example_tool_requests_run_offline(example, monkeypatch):
         Candidate(place_id="amap-synthetic", name="虚构陶艺地点", category="pottery_studio",
                   attrs={"source": "amap"})])
     monkeypatch.setattr(tools.sources, "amap_weather", lambda city, date=None: {"city": city, "weather": "晴"})
-    _register_remote_candidates(GroupState.model_validate(example["state"]))
+    state = GroupState.model_validate(example["state"])
+    _register_remote_candidates(state)
     action = ActionRequest.model_validate(example["decision"]["action"])
-    observation = tools.dispatch(action)
+    observation = tools.dispatch(action, tools.ToolContext(state))
     assert observation.ok, observation.error
     assert observation.data
 
@@ -183,6 +197,82 @@ def test_remote_planning_examples_reuse_registered_quotes(case):
         assert [option.place_id for option in observation.data] == ["amap-synthetic-pottery"]
     else:
         assert observation.data == {"per_person": 80, "total": 160, "headcount": 2, "missing": []}
+
+
+@pytest.mark.parametrize("source", ["amap", "injected"])
+def test_route_example_uses_coordinates_from_either_candidate_source(source, offline_routes):
+    example = _scenario("route")
+    state = GroupState.model_validate(copy.deepcopy(example["state"]))
+    options = [option for group in state.found.values() for option in group]
+    for option in options:
+        option.attrs["source"] = source
+    if source == "amap":
+        _register_remote_candidates(state)
+    else:
+        tools.use_places(options)
+    action = ActionRequest.model_validate(example["decision"]["action"])
+    observation = tools.dispatch(action, tools.ToolContext(state))
+    assert observation.ok, observation.error
+    assert offline_routes == [{"mode": "walking", "origin": "116.397500,39.908700",
+                               "destination": "116.407500,39.908700"}]
+    assert observation.data["source"] == "amap"
+    assert observation.data["mode"] == "walking"
+    assert observation.data["minutes"] == 15 and observation.data["distance_km"] == 1.2
+
+
+@pytest.mark.parametrize("has_coordinates", [True, False])
+def test_route_fallback_example_needs_actual_distance_data(monkeypatch, has_coordinates):
+    example = _scenario("route_fallback")
+    state = GroupState.model_validate(copy.deepcopy(example["state"]))
+    if not has_coordinates:
+        for group in state.found.values():
+            for option in group:
+                option.attrs.pop("location")
+    _register_remote_candidates(state)
+    tools.use_travel({})
+
+    def unavailable(*args, **kwargs):
+        raise tools.sources.SourceError("unavailable", "模拟路线服务不可用")
+
+    monkeypatch.setattr(tools.sources, "amap_route", unavailable)
+    route = ActionRequest.model_validate(_scenario("route")["decision"]["action"])
+    failed = tools.dispatch(route, tools.ToolContext(state))
+    assert not failed.ok
+    assert failed.error.kind == ("unavailable" if has_coordinates else "not_found")
+    action = ActionRequest.model_validate(example["decision"]["action"])
+    fallback = tools.dispatch(action, tools.ToolContext(state))
+    if has_coordinates:
+        assert fallback.ok and fallback.data["source"] == "coords"
+        assert fallback.data["mode"] == "walk" and fallback.data["minutes"] > 0
+    else:
+        assert not fallback.ok and fallback.error.kind == "not_found"
+
+
+@pytest.mark.parametrize("case", ["pass", "over_budget", "unverified_diet"])
+def test_self_check_example_uses_current_constraints_and_keeps_undecided(case):
+    example = _scenario("self_check")
+    state_data = copy.deepcopy(example["state"])
+    if case == "over_budget":
+        state_data["constraints"][0].update(per_person_max=80, evidence="人均八十以内")
+    elif case == "unverified_diet":
+        state_data["constraints"].append({"kind": "diet", "id": "c4", "severity": "hard",
+                                          "who": ["小李"], "evidence": "海鲜过敏", "avoid": ["seafood"]})
+    state = GroupState.model_validate(state_data)
+    action = ActionRequest.model_validate(example["decision"]["action"])
+    draft = FinalDraft.model_validate(action.arguments["draft"])
+    assert draft.participants == state.participants and draft.date == state.date
+    assert draft.model_dump() == FinalDraft.model_validate(_scenario("final")["decision"]["draft"]).model_dump()
+    expected = verify(state.constraints, draft, orchestrator.candidates_by_id(state), tools.places_by_id().values())
+    observation = tools.dispatch(action, tools.ToolContext(state))
+    assert observation.ok, observation.error
+    assert observation.data == {"passed": expected.passed,
+                                "violations": [v.model_dump() for v in expected.violations],
+                                "undecided": [v.model_dump() for v in expected.undecided]}
+    assert observation.data["passed"] is (case != "over_budget")
+    if case == "over_budget":
+        assert observation.data["violations"][0]["constraint_id"] == "c1"
+    if case == "unverified_diet":
+        assert observation.data["undecided"][0]["constraint_id"] == "c4"
 
 
 def test_tag_conflict_example_preserves_the_prohibition_and_changes_search():
@@ -345,6 +435,26 @@ def test_unknown_allergen_reaches_final_message_without_changing_core(monkeypatc
     assert result.total_cost == 88
     assert len(seen) == 1
     assert state.constraints[0].severity == "hard"
+
+
+def test_expression_receives_open_questions_without_guaranteeing_reminder_presence(monkeypatch):
+    # Characterize the documented boundary: prompt guidance is not semantic enforcement.
+    example = _scenario("peanut_advice")
+    state = GroupState.model_validate(example["state"])
+    state.unknowns = ["小雨的偏好：最好安静点"]
+    draft = FinalDraft.model_validate(example["decision"]["draft"])
+    options = orchestrator.candidates_by_id(state)
+    result = verify(state.constraints, draft, options, tools.places_by_id().values())
+    assert result.undecided
+
+    def omit_reminders(system, user, schema):
+        facts = json.loads(user.removeprefix(express.RULES + "\n\n"))
+        assert facts["open_questions"] == state.unknowns
+        assert facts["unverified"] == [v.detail for v in result.undecided]
+        return llm.LLMResult(data={"message": "可以先考虑这个选项。"}, tokens=0, ms=0)
+
+    monkeypatch.setattr(llm, "complete_json", omit_reminders)
+    assert orchestrator.express(state, draft, result) == "可以先考虑这个选项。"
 
 
 def test_forecast_example_preserves_requested_date(monkeypatch):
