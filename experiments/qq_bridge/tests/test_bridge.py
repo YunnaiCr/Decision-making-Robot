@@ -526,3 +526,41 @@ async def test_invalid_token_is_rejected_before_events():
         assert exc.value.response.status_code == 401
     assert router.sessions == {}
     await router.close()
+
+
+def test_config_bounds_concurrency():
+    with pytest.raises(ValueError):
+        Config(token=TOKEN, max_concurrent=0)
+    with pytest.raises(ValueError):
+        Config(token=TOKEN, max_concurrent=99)
+
+
+@async_test
+async def test_generation_slots_limit_concurrency_across_groups():
+    active = 0
+    peak = 0
+    gate = asyncio.Event()
+
+    async def runner(payload, mode, timeout):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await gate.wait()
+        active -= 1
+        return {"message": "方案"}
+
+    router = Router(Config(token=TOKEN, groups=frozenset({"20002", "20003"}), max_concurrent=1), runner)
+    send = AsyncMock()
+    await router.handle(event("活动", message_id="a1", group="20002"), send)
+    await router.handle(event("活动", message_id="b1", group="20003"), send)
+    await router.handle(event("生成", message_id="a2", group="20002", mentioned=True), send)
+    await router.handle(event("生成", message_id="b2", group="20003", mentioned=True), send)
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+        tasks = [session.task for session in router.sessions.values() if session.task]
+        if len(tasks) == 2:
+            break
+    assert active == 1 and peak == 1
+    gate.set()
+    await asyncio.gather(*tasks)
+    assert peak == 1

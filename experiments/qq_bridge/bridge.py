@@ -42,6 +42,7 @@ class Config:
     path: str = "/onebot/v11/ws"
     window_minutes: int = 30
     default_area: str = ""
+    max_concurrent: int = 2
 
     def __post_init__(self):
         if self.host not in {"127.0.0.1", "::1", "localhost"}:
@@ -55,6 +56,8 @@ class Config:
             raise ValueError("群号必须为正整数，留空则绑定首次收到文字的群")
         if not 1 <= self.window_minutes <= 1440:
             raise ValueError("聊天缓存窗口必须为1-1440分钟")
+        if not 1 <= self.max_concurrent <= 16:
+            raise ValueError("并发上限必须为1-16")
         if len(self.default_area) > 120 or any(ord(char) < 32 for char in self.default_area):
             raise ValueError("默认搜索范围必须为120字以内的单行文字")
 
@@ -75,7 +78,8 @@ class Config:
                    groups=frozenset(x.strip() for x in values.get("QQ_BRIDGE_GROUPS", "").split(",") if x.strip()),
                    timeout=float(values.get("QQ_BRIDGE_TIMEOUT", "180")),
                    window_minutes=int(values.get("QQ_BRIDGE_WINDOW_MINUTES", "30")),
-                   default_area=values.get("QQ_BRIDGE_DEFAULT_AREA", "").strip())
+                   default_area=values.get("QQ_BRIDGE_DEFAULT_AREA", "").strip(),
+                   max_concurrent=int(values.get("QQ_BRIDGE_MAX_CONCURRENT", "2")))
 
 
 def message_text(message) -> str:
@@ -270,6 +274,7 @@ class Router:
         self.seen: OrderedDict[tuple, None] = OrderedDict()
         self.bound: tuple[str, str] | None = None
         self.paused: set[tuple[str, str]] = set()
+        self.slots = asyncio.Semaphore(config.max_concurrent)
 
     def _accept(self, event: Event) -> bool:
         key = (event.bot, event.group)
@@ -365,7 +370,8 @@ class Router:
     async def generate(self, session: Session, payload: dict, reply):
         phase = "worker"
         try:
-            result = await self.runner(payload, self.config.mode, self.config.timeout)
+            async with self.slots:
+                result = await self.runner(payload, self.config.mode, self.config.timeout)
             # A cancelled runner may still return. Only the current task may reply.
             if session.task is not asyncio.current_task():
                 return
