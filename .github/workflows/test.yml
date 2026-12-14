@@ -14,6 +14,6 @@ jobs:
         with:
           python-version: "3.12"
       - name: install
-        run: pip install pydantic pytest
+        run: pip install -r experiments/qq_bridge/requirements-test.txt
       - name: test
         run: python -m pytest -q
