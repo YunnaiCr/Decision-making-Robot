@@ -106,7 +106,11 @@ async def serve_forever(config):
             LOG.info("Listening at ws://%s:%s%s", config.host, config.port, config.path)
             LOG.info("Buffering recent group text in memory; window=%s minutes; planning requires @bot or /plan",
                      config.window_minutes)
-            LOG.info("Group binding=%s", "configured" if config.groups else "first text group")
+            if config.groups:
+                LOG.info("Group binding=configured (%d group(s))", len(config.groups))
+            else:
+                LOG.warning("QQ_BRIDGE_GROUPS is empty: the first group that sends text will be "
+                            "bound; set it explicitly to avoid binding an unintended group")
             await asyncio.Future()
     finally:
         await router.close()

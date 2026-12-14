@@ -276,7 +276,8 @@ class Router:
         groups = self.config.groups
         if not groups and self.bound is None:
             self.bound = key
-            LOG.info("Bound to first text group")
+            LOG.warning("QQ_BRIDGE_GROUPS is empty; bound to the first group that sent text "
+                        "(group=%s). Other groups are ignored until restart.", event.group)
         allowed = event.group in groups if groups else key == self.bound
         if not allowed:
             if event.mentioned:
