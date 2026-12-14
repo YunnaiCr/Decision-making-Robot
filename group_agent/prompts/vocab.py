@@ -1,7 +1,5 @@
 """语言层的常见叫法映射；不是活动、品类或标签的允许清单。"""
 
-VERSION = "2.0"
-
 # 映射只是查询提示，不证明数据中有或没有某个品类。
 # activity 用于 Activity.want / Slot.activity；category 以实际候选和 catalog 为准。
 ACTIVITY_CATEGORY_HINTS = {
