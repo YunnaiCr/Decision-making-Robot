@@ -479,6 +479,17 @@ def test_nearby_description_says_walking():
     assert "步行" in describe_tools()
 
 
+def test_describe_tools_can_be_limited_to_some_names():
+    text = describe_tools(only={"route", "measure"})
+    assert "route(" in text and "measure(" in text
+    assert "catalog" not in text
+
+
+def test_describe_tools_rejects_unknown_names():
+    with pytest.raises(ValueError):
+        describe_tools(only={"no_such_tool"})
+
+
 def test_remote_tools_go_through_dispatch_when_patched(monkeypatch):
     """真接口要 key，这里把 sources 换成假的，验证工具的接线和形状。"""
     from group_agent import sources

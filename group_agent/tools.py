@@ -1102,10 +1102,16 @@ def _signature_text(fn: Callable[..., Any]) -> str:
     return ", ".join(parts)
 
 
-def describe_tools() -> str:
-    """给规划层看的工具清单。"""
+def describe_tools(only: set[str] | None = None) -> str:
+    """给规划层看的工具清单。only 给定时只列这些名字，名字不存在直接报错。"""
+    specs = list(TOOL_SPECS)
+    if only is not None:
+        specs = [spec for spec in specs if spec.name in only]
+        missing = set(only) - {spec.name for spec in specs}
+        if missing:
+            raise ValueError(f"describe_tools: 没有这些工具 {sorted(missing)}")
     lines = []
-    for spec in TOOL_SPECS:
+    for spec in specs:
         lines.append(f"   - {spec.name}({_signature_text(TOOLS[spec.name])}) -> {spec.returns}：{spec.summary}")
     return "\n".join(lines)
 

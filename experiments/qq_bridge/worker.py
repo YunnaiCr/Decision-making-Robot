@@ -66,8 +66,7 @@ def compute(payload: dict, mode: str) -> dict:
             system=understanding.SYSTEM, user=user, schema=StateDelta.model_json_schema()).data)
         return orchestrator.apply_delta(GroupState(goal=current.title, date=current.date), delta)
 
-    descriptions = "\n".join(line for line in tools.describe_tools().splitlines()
-                             if any(f"- {name}(" in line for name in ALLOWED))
+    descriptions = tools.describe_tools(only=ALLOWED)
     rules = planning.build_rules(descriptions)
     original_chat = orchestrator.format_chat(chat)
 
