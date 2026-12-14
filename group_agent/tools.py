@@ -791,7 +791,7 @@ def check_plan(draft: dict[str, Any], context: ToolContext | None = None) -> dic
 
 
 def check_open(option_id: str, start_min: int, end_min: int) -> dict[str, Any]:
-    """这个候选在 [start_min, end_min) 这段是否可用。没有时间数据时 open 为 null。"""
+    """这个候选在 [start_min, end_min) 这段是否可用。没有时间数据时按不可用处理（open=false、window=null）。"""
     if end_min <= start_min:
         raise ToolError("bad_args", f"end_min({end_min}) 必须大于 start_min({start_min})")
 
@@ -1036,7 +1036,7 @@ TOOL_SPECS = [
         "从某个候选出发、按步行估算 max_travel_min 分钟内可达的候选（池 = 注入的池 + 已查回的远程），按远近排序",
         "list[Candidate]",
     ),
-    ToolSpec("check_open", "某个候选在指定时段是否可用；没有时间数据时 open 为 null", "{open, window, reason}"),
+    ToolSpec("check_open", "某个候选在指定时段是否可用；没有时间数据时按不可用处理（open=false、window=null）", "{open, window, reason}"),
     ToolSpec(
         "estimate_cost",
         "几个候选的人均价合计与按人数算的总价，缺价的进 missing",
