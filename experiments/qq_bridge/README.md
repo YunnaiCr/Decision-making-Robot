@@ -131,3 +131,44 @@ mock 不调用模型或地图：独立进程失败与 OneBot 发送失败会分�
 协议依据：[OneBot 11 反向 WebSocket](https://github.com/botuniverse/onebot-11/blob/master/communication/ws-reverse.md)、
 [WebSocket API 调用](https://github.com/botuniverse/onebot-11/blob/master/communication/ws.md)、
 [websockets asyncio server](https://websockets.readthedocs.io/en/stable/reference/asyncio/server.html)。
+
+
+## 云上部署（可选）
+
+默认只监听 `127.0.0.1`，本机测试不需要任何改动。要把桥放到云上、协议端留在家里时，
+有两条路（任选其一）：
+
+### 方式一：反向代理终止 TLS（推荐，桥代码不用改）
+
+桥继续监听 `127.0.0.1:8765`，由 nginx 对外提供 `wss://`；LLBot 的 URL 填 `wss://<域名>/onebot/v11/ws`。
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name bot.example.com;
+    ssl_certificate     /etc/letsencrypt/live/bot.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/bot.example.com/privkey.pem;
+
+    location /onebot/v11/ws {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header X-Self-ID $http_x_self_id;
+        proxy_set_header X-Client-Role $http_x_client_role;
+    }
+}
+```
+
+### 方式二：桥内置 TLS
+
+在 `.env` 里同时配置证书和私钥，并把监听地址改成可被访问的地址：
+
+```env
+QQ_BRIDGE_HOST=0.0.0.0
+QQ_BRIDGE_TLS_CERT=/etc/ssl/bot/cert.pem
+QQ_BRIDGE_TLS_KEY=/etc/ssl/bot/key.pem
+```
+
+只有证书和私钥同时给出时才允许非回环监听；只配一个会启动失败。

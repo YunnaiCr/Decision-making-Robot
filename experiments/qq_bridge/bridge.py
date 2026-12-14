@@ -43,10 +43,14 @@ class Config:
     window_minutes: int = 30
     default_area: str = ""
     max_concurrent: int = 2
+    tls_cert: str = ""
+    tls_key: str = ""
 
     def __post_init__(self):
-        if self.host not in {"127.0.0.1", "::1", "localhost"}:
-            raise ValueError("测试入口仅监听本机回环地址")
+        if bool(self.tls_cert) != bool(self.tls_key):
+            raise ValueError("QQ_BRIDGE_TLS_CERT 和 QQ_BRIDGE_TLS_KEY 需要同时配置")
+        if self.host not in {"127.0.0.1", "::1", "localhost"} and not (self.tls_cert and self.tls_key):
+            raise ValueError("非回环地址必须同时配置 TLS 证书和私钥，或改用反向代理")
         if self.mode not in {"mock", "live"} or not 0 <= self.port <= 65535:
             raise ValueError("mode 必须为 mock/live，端口必须有效")
         if (len(self.token) < 16 or not self.token.isascii() or any(x.isspace() for x in self.token)
@@ -79,7 +83,9 @@ class Config:
                    timeout=float(values.get("QQ_BRIDGE_TIMEOUT", "180")),
                    window_minutes=int(values.get("QQ_BRIDGE_WINDOW_MINUTES", "30")),
                    default_area=values.get("QQ_BRIDGE_DEFAULT_AREA", "").strip(),
-                   max_concurrent=int(values.get("QQ_BRIDGE_MAX_CONCURRENT", "2")))
+                   max_concurrent=int(values.get("QQ_BRIDGE_MAX_CONCURRENT", "2")),
+                   tls_cert=values.get("QQ_BRIDGE_TLS_CERT", "").strip(),
+                   tls_key=values.get("QQ_BRIDGE_TLS_KEY", "").strip())
 
 
 def message_text(message) -> str:

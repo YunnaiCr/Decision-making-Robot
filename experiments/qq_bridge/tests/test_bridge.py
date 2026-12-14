@@ -564,3 +564,12 @@ async def test_generation_slots_limit_concurrency_across_groups():
     gate.set()
     await asyncio.gather(*tasks)
     assert peak == 1
+
+
+def test_config_allows_a_public_host_only_with_both_tls_files():
+    with pytest.raises(ValueError):
+        Config(token=TOKEN, host="0.0.0.0", tls_cert="cert.pem")
+    with pytest.raises(ValueError):
+        Config(token=TOKEN, host="0.0.0.0", tls_key="key.pem")
+    config = Config(token=TOKEN, host="0.0.0.0", tls_cert="cert.pem", tls_key="key.pem")
+    assert config.tls_cert == "cert.pem" and config.tls_key == "key.pem"

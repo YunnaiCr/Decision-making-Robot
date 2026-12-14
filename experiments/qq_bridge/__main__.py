@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import secrets
+import ssl
 import tempfile
 from urllib.parse import urlsplit
 
@@ -38,6 +39,10 @@ def create_server(config: Config, router: Router):
     from websockets.asyncio.server import serve
     from websockets.exceptions import ConnectionClosed
 
+    tls = None
+    if config.tls_cert and config.tls_key:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(config.tls_cert, config.tls_key)
     active = set()
 
     def handshake(connection, request):
@@ -100,14 +105,15 @@ def create_server(config: Config, router: Router):
 
     return serve(handle, config.host, config.port, process_request=handshake,
                  max_size=65536, max_queue=16, ping_interval=20, ping_timeout=20,
-                 close_timeout=5, compression=None)
+                 close_timeout=5, compression=None, ssl=tls)
 
 
 async def serve_forever(config):
     router = Router(config)
     try:
         async with create_server(config, router):
-            LOG.info("Listening at ws://%s:%s%s", config.host, config.port, config.path)
+            scheme = "wss" if config.tls_cert else "ws"
+            LOG.info("Listening at %s://%s:%s%s", scheme, config.host, config.port, config.path)
             LOG.info("Buffering recent group text in memory; window=%s minutes; planning requires @bot or /plan",
                      config.window_minutes)
             if config.groups:
