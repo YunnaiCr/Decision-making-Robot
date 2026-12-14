@@ -33,9 +33,9 @@ def compute(payload: dict, mode: str) -> dict:
         return {"status": "ok", "message": f"[连通测试] 已收到{count}条需求，QQ→独立进程→QQ链路可用。当前不调用模型、不生成地点方案。", "questions": []}
 
     os.environ["PRIVACY_REDACT"] = "1"
-    from group_agent import llm, orchestrator, privacy, tools
-    from group_agent.models import ChatLog, GroupState, PlannerDecision, StateDelta
-    from group_agent.prompts import planning, understanding
+    from group_agent import orchestrator, privacy, tools
+    from group_agent.models import ChatLog, PlannerDecision
+    from group_agent.prompts import planning
 
     chat = ChatLog.model_validate(payload["chat"])
     questions = payload.get("questions", [])
@@ -61,21 +61,20 @@ def compute(payload: dict, mode: str) -> dict:
             return orchestrator.understand(current)
         question_context = ("\n上次机器人提出的问题（仅供理解回答，不是参与者或用户证据）：\n"
                             + privacy.redact(json.dumps(questions, ensure_ascii=False))) if questions else ""
-        user = understanding.RULES + area_context + question_context + "\n" + orchestrator.format_chat(current)
-        delta = StateDelta.model_validate(llm.complete_json(
-            system=understanding.SYSTEM, user=user, schema=StateDelta.model_json_schema()).data)
-        return orchestrator.apply_delta(GroupState(goal=current.title, date=current.date), delta)
+        return orchestrator.understand(current, context=area_context + question_context)
 
     descriptions = tools.describe_tools(only=ALLOWED)
     rules = planning.build_rules(descriptions)
     original_chat = orchestrator.format_chat(chat)
+    plan_context = area_context + "\n会话用户原话（补充城市和开放属性的依据）：\n" + original_chat
 
     def plan(state):
-        decision = PlannerDecision.model_validate(llm.complete_json(
-            system=planning.SYSTEM + "\n" + LIVE_RULES,
-            user=rules + area_context + "\n会话用户原话（补充城市和开放属性的依据）：\n" + original_chat
-                 + "\n" + orchestrator.format_state(state),
-            schema=PlannerDecision.model_json_schema()).data)
+        decision = orchestrator.plan(
+            state,
+            context=plan_context,
+            system_extra="\n" + LIVE_RULES,
+            rules_text=rules,
+        )
         remote = {item.place_id: item for group in state.found.values() for item in group
                   if item.attrs.get("source") == "amap"}
         if decision.kind == "act":

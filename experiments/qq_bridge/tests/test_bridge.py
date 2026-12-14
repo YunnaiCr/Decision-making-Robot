@@ -445,6 +445,15 @@ def test_live_mode_calls_existing_project_with_only_remote_candidates(monkeypatc
     assert queried == [("陶艺", "北京")]
 
 
+def test_live_planner_retries_a_malformed_decision(monkeypatch):
+    monkeypatch.setattr(orchestrator, "understand", lambda chat: GroupState(participants=["成员1"]))
+    mock_model(monkeypatch, {"kind": "not-a-kind"},
+               {"kind": "ask", "reason": "请确认日期", "questions": ["具体哪天？"]})
+    result = compute(live_payload("北京陶艺"), "live")
+    assert result["status"] == "needs_input"
+    assert result["questions"] == ["具体哪天？"]
+
+
 @pytest.mark.parametrize("text,context", [
     ("北京", {"questions": ["哪个城市？"]}),
     ("晚上吃火锅", {"context": {"default_search_area": "北京市海淀区"}}),

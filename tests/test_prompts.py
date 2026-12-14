@@ -357,6 +357,22 @@ def test_runtime_plan_receives_new_rules_and_real_state(monkeypatch):
     assert state.model_dump() == before
 
 
+def test_runtime_plan_accepts_extra_context_and_system(monkeypatch):
+    seen = {}
+
+    def capture(system, user, schema):
+        seen.update(system=system, user=user)
+        return llm.LLMResult(data={"kind": "ask", "reason": "确认日期", "questions": ["哪天？"]},
+                             tokens=0, ms=0)
+
+    monkeypatch.setattr(llm, "complete_json", capture)
+    state = GroupState()
+    orchestrator.plan(state, context="\n附加说明", system_extra="\nQQ 规则")
+    assert seen["system"] == planning.SYSTEM + "\nQQ 规则"
+    assert "\n附加说明" in seen["user"]
+    assert seen["user"].index("\n附加说明") < seen["user"].index(orchestrator.format_state(state))
+
+
 @pytest.mark.parametrize("example", minutes_prompt.EXAMPLES, ids=lambda example: example["note"])
 def test_minutes_examples_match_runtime_input_shape_and_task_evidence(example):
     facts = example["facts"]

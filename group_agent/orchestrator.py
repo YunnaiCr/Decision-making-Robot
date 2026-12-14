@@ -134,9 +134,12 @@ def format_state(state: GroupState) -> str:
     return privacy.redact(chr(10).join(lines))
 
 
-def extract(chat: ChatLog) -> StateDelta:
-    """调模型把聊天记录变成 StateDelta。格式不对重试一次。"""
-    user = understanding.RULES + chr(10) + chr(10) + format_chat(chat)
+def extract(chat: ChatLog, *, context: str = "") -> StateDelta:
+    """调模型把聊天记录变成 StateDelta。格式不对重试一次。
+
+    context 会插在规则之后、聊天记录之前，供调用方附加额外说明。
+    """
+    user = understanding.RULES + context + chr(10) + chr(10) + format_chat(chat)
     schema = StateDelta.model_json_schema()
     last_error = ""
 
@@ -172,9 +175,9 @@ def apply_delta(state: GroupState, delta: StateDelta) -> GroupState:
     return state
 
 
-def understand(chat: ChatLog) -> GroupState:
+def understand(chat: ChatLog, *, context: str = "") -> GroupState:
     """真理解：抽成增量，应用到空状态上。"""
-    delta = extract(chat)
+    delta = extract(chat, context=context)
     return apply_delta(GroupState(goal=chat.title, date=chat.date), delta)
 
 
@@ -189,14 +192,25 @@ def planning_rules() -> str:
     return _RULES
 
 
-def plan(state: GroupState) -> PlannerDecision:
-    """调模型决定下一步。格式不对重试一次。"""
-    user = planning_rules() + chr(10) + chr(10) + format_state(state)
+def plan(
+    state: GroupState,
+    *,
+    context: str = "",
+    system_extra: str = "",
+    rules_text: str | None = None,
+) -> PlannerDecision:
+    """调模型决定下一步。格式不对重试一次。
+
+    context 插在规则之后、状态之前；system_extra 追加到 system 末尾；
+    rules_text 可替换默认的工具清单规则（QQ 桥按白名单裁剪时用）。
+    """
+    rules = planning_rules() if rules_text is None else rules_text
+    user = rules + context + chr(10) + chr(10) + format_state(state)
     schema = PlannerDecision.model_json_schema()
     last_error = ""
 
     for _ in range(2):
-        result = llm.complete_json(system=planning.SYSTEM, user=user, schema=schema)
+        result = llm.complete_json(system=planning.SYSTEM + system_extra, user=user, schema=schema)
         try:
             return PlannerDecision.model_validate(result.data)
         except ValidationError as exc:
