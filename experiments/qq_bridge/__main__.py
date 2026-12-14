@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from .bridge import Config, Event, HERE, Peer, Router
 
 LOG = logging.getLogger("qq_bridge")
+MAX_PENDING_JOBS = 64
 
 
 def ensure_runtime_temp():
@@ -79,6 +80,9 @@ def create_server(config: Config, router: Router):
                     LOG.info("Group message received; parsed=%s; mentions_bot=%s",
                              event is not None, event.mentioned if event else False)
                 if event:
+                    if len(jobs) >= MAX_PENDING_JOBS:
+                        LOG.warning("Too many pending OneBot events; dropping one")
+                        continue
                     # Never wait for API acknowledgements inside the receive loop.
                     task = asyncio.create_task(router.handle(event, peer.send_group))
                     jobs.add(task)
