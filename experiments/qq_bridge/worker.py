@@ -46,6 +46,12 @@ def compute(payload: dict, mode: str) -> dict:
     if not isinstance(area, str) or len(area) > 120 or any(ord(char) < 32 for char in area):
         raise ValueError("默认搜索范围格式错误")
     area = area.strip()
+    store_db = context.get("store_db", "")
+    if not isinstance(store_db, str) or len(store_db) > 400 or any(ord(char) < 32 for char in store_db):
+        raise ValueError("桥接词表路径格式错误")
+    store_db = store_db.strip()
+    if store_db:
+        os.environ["GROUP_AGENT_DB"] = store_db
     area_context = ("\n群预设配置（不是聊天记录）：\n"
                     + privacy.redact(json.dumps({"default_search_area": area}, ensure_ascii=False))
                     + "\n" + AREA_RULES) if area else ""

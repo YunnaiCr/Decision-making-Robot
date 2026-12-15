@@ -29,7 +29,7 @@ from typing import Any, Callable
 
 from pydantic import ValidationError
 
-from . import classify, geo, research as research_api, sources, webpage
+from . import classify, geo, research as research_api, sources, store, webpage
 from .sources import ROUTE_MODES, normalize_mode
 from .models import (
     ActionRequest,
@@ -860,6 +860,7 @@ def catalog() -> dict[str, Any]:
         "categories": categories,
         "tags": sorted(tags),
         "attrs": {key: sorted(values) for key, values in attrs.items()},
+        "vocabulary": store.vocabulary(),
     }
 
 
@@ -1019,8 +1020,9 @@ TOOLS = {
 TOOL_SPECS = [
     ToolSpec(
         "catalog",
-        "当前可见候选（本轮注入的池 + 已查回的远程）里有什么：品类计数、全部标签、属性的键和取值",
-        "{categories, tags, attrs}",
+        "当前可见候选（本轮注入的池 + 已查回的远程）里有什么：品类计数、全部标签、属性的键和取值；"
+        "另附 vocabulary：跨群累积的全局品类/标签词表",
+        "{categories, tags, attrs, vocabulary}",
     ),
     ToolSpec(
         "search_options",

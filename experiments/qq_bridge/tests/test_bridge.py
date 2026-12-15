@@ -573,3 +573,30 @@ def test_config_allows_a_public_host_only_with_both_tls_files():
         Config(token=TOKEN, host="0.0.0.0", tls_key="key.pem")
     config = Config(token=TOKEN, host="0.0.0.0", tls_cert="cert.pem", tls_key="key.pem")
     assert config.tls_cert == "cert.pem" and config.tls_key == "key.pem"
+
+
+def test_config_reads_the_catalog_db_from_its_env_file(tmp_path, monkeypatch):
+    for key in list(os.environ):
+        if key.startswith("QQ_BRIDGE_") or key == "GROUP_AGENT_DB":
+            monkeypatch.delenv(key)
+    config = tmp_path / ".env"
+    config.write_text(f"QQ_BRIDGE_TOKEN={TOKEN}\nGROUP_AGENT_DB=/tmp/catalog.db\n", encoding="utf-8")
+    assert Config.load(config).store_db == "/tmp/catalog.db"
+
+
+@async_test
+async def test_catalog_db_path_reaches_the_worker_payload(tmp_path):
+    db = str(tmp_path / "catalog.db")
+    chat = GroupChat(store_db=db)
+    await chat.post("周六聚会")
+    await chat.generate()
+    assert chat.payload()["context"]["store_db"] == db
+
+
+def test_worker_exports_group_agent_db_from_context(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "understand", lambda chat: GroupState())
+    mock_model(monkeypatch, {"kind": "ask", "reason": "确认日期", "questions": ["哪天？"]})
+    db = str(tmp_path / "catalog.db")
+    monkeypatch.delenv("GROUP_AGENT_DB", raising=False)
+    compute({**live_payload("北京陶艺"), "context": {"store_db": db}}, "live")
+    assert os.environ["GROUP_AGENT_DB"] == db

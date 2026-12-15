@@ -12,7 +12,7 @@ import json
 
 from pydantic import BaseModel, Field, ValidationError
 
-from . import llm
+from . import llm, store
 from .adapters import category_of, tags_of, text
 
 MAX_CACHE = 500
@@ -62,18 +62,26 @@ def classify_types(types: list[str], complete=None) -> dict[str, dict]:
     """
     unique = [item for item in dict.fromkeys(types) if item and item.strip()]
     missing = [item for item in unique if item not in _CACHE]
+    # 进程内缓存没有，先看全局词表里以前的分类结果，不再重复问模型
+    for item in list(missing):
+        remembered = store.known_type(item)
+        if remembered is not None:
+            _CACHE[item] = remembered
+            missing.remove(item)
 
     if missing:
         try:
             reply = _ask_model(missing, complete)
             for entry in reply.items:
                 if entry.type in missing:
-                    _CACHE[entry.type] = (
+                    pair = (
                         _word(entry.category),
                         tuple(_word(tag, tag) for tag in entry.tags[:3]),
                     )
+                    _CACHE[entry.type] = pair
+                    store.record_type(entry.type, pair[0], pair[1])
         except (llm.LLMError, ValidationError, json.JSONDecodeError, OSError, RuntimeError):
-            pass  # 兜底：下面逐条退回关键词表
+            pass  # 兜底：下面逐条退回关键词表；兜底结果不写进全局词表
 
     result = {}
     for item in unique:

@@ -71,3 +71,36 @@ def test_cache_stops_the_second_call():
 
 def test_empty_type_is_skipped():
     assert classify.classify_types(["", "   "]) == {}
+
+
+def test_model_classification_is_remembered_in_the_store():
+    """分类结果写进全局词表；内存缓存清空后靠词表仍不用再问模型。"""
+    calls = []
+
+    def counting(system, user, schema, **kwargs):
+        calls.append(1)
+        return llm.LLMResult(
+            data={"items": [{"type": "运动健身;滑雪场", "category": "Ski", "tags": ["outdoor"]}]},
+            tokens=1,
+            ms=1,
+        )
+
+    classify.classify_types(["运动健身;滑雪场"], complete=counting)
+    classify._CACHE.clear()
+
+    def boom(system, user, schema, **kwargs):
+        raise AssertionError("词表里已有结果，不该再问模型")
+
+    result = classify.classify_types(["运动健身;滑雪场"], complete=boom)
+    assert result["运动健身;滑雪场"]["category"] == "ski"
+    assert len(calls) == 1
+
+
+def test_keyword_fallback_is_not_remembered_in_the_store():
+    def boom(system, user, schema, **kwargs):
+        raise RuntimeError("没有 key")
+
+    classify.classify_types(["公司企业;写字楼"], complete=boom)
+    from group_agent import store
+
+    assert store.known_type("公司企业;写字楼") is None

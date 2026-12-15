@@ -45,6 +45,7 @@ class Config:
     max_concurrent: int = 2
     tls_cert: str = ""
     tls_key: str = ""
+    store_db: str = ""
 
     def __post_init__(self):
         if bool(self.tls_cert) != bool(self.tls_key):
@@ -64,6 +65,8 @@ class Config:
             raise ValueError("并发上限必须为1-16")
         if len(self.default_area) > 120 or any(ord(char) < 32 for char in self.default_area):
             raise ValueError("默认搜索范围必须为120字以内的单行文字")
+        if len(self.store_db) > 400 or any(ord(char) < 32 for char in self.store_db):
+            raise ValueError("词表数据库路径必须为400字以内的单行文字")
 
     @classmethod
     def load(cls, path: Path = HERE / ".env", mode: str | None = None):
@@ -85,7 +88,17 @@ class Config:
                    default_area=values.get("QQ_BRIDGE_DEFAULT_AREA", "").strip(),
                    max_concurrent=int(values.get("QQ_BRIDGE_MAX_CONCURRENT", "2")),
                    tls_cert=values.get("QQ_BRIDGE_TLS_CERT", "").strip(),
-                   tls_key=values.get("QQ_BRIDGE_TLS_KEY", "").strip())
+                   tls_key=values.get("QQ_BRIDGE_TLS_KEY", "").strip(),
+                   store_db=os.environ.get("GROUP_AGENT_DB", "").strip()
+                   or values.get("GROUP_AGENT_DB", "").strip())
+
+
+def _resolve_store_path(value: str) -> str:
+    """词表数据库路径：相对路径按本目录（.env 所在处）解析。"""
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = (HERE / path).resolve()
+    return str(path)
 
 
 def message_text(message) -> str:
@@ -369,8 +382,13 @@ class Router:
         await session.cancel()
         await reply(notice)
         payload = session.payload()
+        context = {}
         if self.config.default_area:
-            payload["context"] = {"default_search_area": self.config.default_area}
+            context["default_search_area"] = self.config.default_area
+        if self.config.store_db:
+            context["store_db"] = _resolve_store_path(self.config.store_db)
+        if context:
+            payload["context"] = context
         session.task = asyncio.create_task(self.generate(session, payload, reply))
 
     async def generate(self, session: Session, payload: dict, reply):

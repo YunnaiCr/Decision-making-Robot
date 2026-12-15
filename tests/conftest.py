@@ -6,7 +6,15 @@
 
 import pytest
 
-from group_agent import tools
+from group_agent import store, tools
+
+
+@pytest.fixture(autouse=True)
+def clean_catalog_store(monkeypatch):
+    monkeypatch.delenv(store.ENV_VAR, raising=False)
+    store.reset()
+    yield
+    store.reset()
 
 
 @pytest.fixture(autouse=True)
