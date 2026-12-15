@@ -52,6 +52,10 @@ def compute(payload: dict, mode: str) -> dict:
     store_db = store_db.strip()
     if store_db:
         os.environ["GROUP_AGENT_DB"] = store_db
+    group_id = payload.get("group_id", "")
+    if not isinstance(group_id, str) or (group_id and not group_id.isdigit()):
+        raise ValueError("群号格式错误")
+    group_id = group_id.strip()
     area_context = ("\n群预设配置（不是聊天记录）：\n"
                     + privacy.redact(json.dumps({"default_search_area": area}, ensure_ascii=False))
                     + "\n" + AREA_RULES) if area else ""
@@ -111,7 +115,7 @@ def compute(payload: dict, mode: str) -> dict:
                 return ask(f"{place.name}的已有营业窗口不能覆盖提议时段，请调整或确认。")
         return decision
 
-    result = orchestrator.run(chat, understand_fn=understand, plan_fn=plan)
+    result = orchestrator.run(chat, understand_fn=understand, plan_fn=plan, group_id=group_id or None)
     return {"status": result.status, "message": result.message, "questions": result.questions}
 
 

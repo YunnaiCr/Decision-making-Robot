@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict, defaultdict, deque
+import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -17,6 +18,8 @@ import sys
 import time
 from typing import Awaitable, Callable
 import uuid
+
+from group_agent import store
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -99,6 +102,10 @@ def _resolve_store_path(value: str) -> str:
     if not path.is_absolute():
         path = (HERE / path).resolve()
     return str(path)
+
+
+def _member_key(user: str) -> str:
+    return hashlib.sha256(user.encode("utf-8")).hexdigest()
 
 
 def message_text(message) -> str:
@@ -267,7 +274,10 @@ class Session:
         if len(text) > MAX_TEXT:
             self.omitted += 1
             raise ValueError(f"这条消息超过{MAX_TEXT}字，未纳入讨论记录，请简要重述重要要求。")
-        alias = self.aliases.setdefault(event.user, f"成员{len(self.aliases) + 1}")
+        alias = self.aliases.get(event.user)
+        if alias is None:
+            alias = store.member_alias(event.group, _member_key(event.user)) or f"成员{len(self.aliases) + 1}"
+            self.aliases[event.user] = alias
         self.messages.append((now, {"who": alias, "min": event.minute, "text": text}))
         size = sum(len(message["text"]) for _, message in self.messages)
         while size > 12000:
@@ -382,6 +392,7 @@ class Router:
         await session.cancel()
         await reply(notice)
         payload = session.payload()
+        payload["group_id"] = event.group
         context = {}
         if self.config.default_area:
             context["default_search_area"] = self.config.default_area

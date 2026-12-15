@@ -13,7 +13,7 @@ import ssl
 import tempfile
 from urllib.parse import urlsplit
 
-from .bridge import Config, Event, HERE, Peer, Router
+from .bridge import Config, Event, HERE, Peer, Router, _resolve_store_path
 
 LOG = logging.getLogger("qq_bridge")
 MAX_PENDING_JOBS = 64
@@ -109,6 +109,10 @@ def create_server(config: Config, router: Router):
 
 
 async def serve_forever(config):
+    if config.store_db:
+        from group_agent import store
+
+        store.configure(_resolve_store_path(config.store_db))
     router = Router(config)
     try:
         async with create_server(config, router):

@@ -177,6 +177,8 @@ class GroupState(BaseModel):
     tool_failures: list[str] = Field(default_factory=list)
     # 直接回答被打回的原因：和方案的 rejections 分开，答不上来不该把方案判成无解
     answer_failures: list[str] = Field(default_factory=list)
+    # 人物标签按群隔离：QQ 桥传真实群号，单机调用为空
+    group_id: str = ""
 
 
 class FinalPlan(BaseModel):

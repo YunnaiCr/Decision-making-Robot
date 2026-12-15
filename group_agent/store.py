@@ -36,6 +36,22 @@ CREATE TABLE IF NOT EXISTS catalog_category_tags (
     updated_at REAL NOT NULL,
     PRIMARY KEY (category, tag)
 );
+CREATE TABLE IF NOT EXISTS person_tags (
+    group_id TEXT NOT NULL,
+    who TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    evidence TEXT NOT NULL DEFAULT '',
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (group_id, who, tag, kind)
+);
+CREATE TABLE IF NOT EXISTS group_members (
+    group_id TEXT NOT NULL,
+    user_key TEXT NOT NULL,
+    alias TEXT NOT NULL,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (group_id, user_key)
+);
 """
 
 
@@ -60,12 +76,33 @@ def _clean_tags(tags: Iterable[Any] | str | None) -> tuple[str, ...]:
 class _MemoryStore:
     def __init__(self) -> None:
         self._types: dict[str, tuple[str, tuple[str, ...]]] = {}
+        self._people: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        self._members: dict[tuple[str, str], str] = {}
 
     def record(self, type_text: str, category: str, tags: tuple[str, ...]) -> None:
         self._types[type_text] = (category, tags)
 
     def known(self, type_text: str) -> tuple[str, tuple[str, ...]] | None:
         return self._types.get(type_text)
+
+    def record_person(self, group_id: str, who: str, tag: str, kind: str, evidence: str) -> None:
+        self._people[(group_id, who, kind, tag)] = {
+            "group_id": group_id, "who": who, "tag": tag, "kind": kind,
+            "evidence": evidence, "updated_at": time.time(),
+        }
+
+    def people(self, group_id: str) -> list[dict[str, Any]]:
+        rows = [dict(row) for key, row in self._people.items() if key[0] == group_id]
+        return sorted(rows, key=lambda row: (row["who"], row["kind"], row["tag"]))
+
+    def member(self, group_id: str, user_key: str) -> str | None:
+        return self._members.get((group_id, user_key))
+
+    def members(self, group_id: str) -> dict[str, str]:
+        return {key: alias for (group, key), alias in self._members.items() if group == group_id}
+
+    def remember_member(self, group_id: str, user_key: str, alias: str) -> None:
+        self._members[(group_id, user_key)] = alias
 
     def vocabulary(self) -> dict[str, Any]:
         categories: set[str] = set()
@@ -126,6 +163,57 @@ class _SqliteStore:
                         "VALUES (?, ?, ?)",
                         (category, tag, now),
                     )
+
+    def record_person(self, group_id: str, who: str, tag: str, kind: str, evidence: str) -> None:
+        now = time.time()
+        with self._lock:
+            with self._conn:
+                self._conn.execute(
+                    "INSERT INTO person_tags(group_id, who, tag, kind, evidence, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(group_id, who, tag, kind) DO UPDATE SET "
+                    "evidence = excluded.evidence, updated_at = excluded.updated_at",
+                    (group_id, who, tag, kind, evidence, now),
+                )
+
+    def member(self, group_id: str, user_key: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT alias FROM group_members WHERE group_id = ? AND user_key = ?",
+                (group_id, user_key),
+            ).fetchone()
+        return str(row[0]) if row else None
+
+    def members(self, group_id: str) -> dict[str, str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT user_key, alias FROM group_members WHERE group_id = ?", (group_id,)
+            ).fetchall()
+        return {key: alias for key, alias in rows}
+
+    def remember_member(self, group_id: str, user_key: str, alias: str) -> None:
+        now = time.time()
+        with self._lock:
+            with self._conn:
+                self._conn.execute(
+                    "INSERT INTO group_members(group_id, user_key, alias, updated_at) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(group_id, user_key) DO UPDATE SET "
+                    "alias = excluded.alias, updated_at = excluded.updated_at",
+                    (group_id, user_key, alias, now),
+                )
+
+    def people(self, group_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT who, tag, kind, evidence, updated_at FROM person_tags "
+                "WHERE group_id = ? ORDER BY who, kind, tag", (group_id,)
+            ).fetchall()
+        return [
+            {"group_id": group_id, "who": who, "tag": tag, "kind": kind,
+             "evidence": evidence, "updated_at": updated_at}
+            for who, tag, kind, evidence, updated_at in rows
+        ]
 
     def known(self, type_text: str) -> tuple[str, tuple[str, ...]] | None:
         with self._lock:
@@ -204,3 +292,40 @@ def record_type(type_text: str, category: Any, tags: Any = ()) -> None:
 
 def vocabulary() -> dict[str, Any]:
     return _current().vocabulary()
+
+
+def record_person_tag(group_id: str, who: str, tag: str, kind: str = "diet", evidence: str = "") -> None:
+    """记一条群成员标签。group_id 是真实群号；who 是模型看到的成员别名/名字。"""
+    group = group_id.strip() if isinstance(group_id, str) else ""
+    person = who.strip() if isinstance(who, str) else ""
+    cleaned_tag = _clean(tag)
+    cleaned_kind = _clean(kind) or "pref"
+    if not group or not person or not cleaned_tag:
+        return
+    _current().record_person(group, person, cleaned_tag, cleaned_kind, str(evidence or "")[:200])
+
+
+def person_tags(group_id: str) -> list[dict[str, Any]]:
+    group = group_id.strip() if isinstance(group_id, str) else ""
+    if not group:
+        return []
+    return _current().people(group)
+
+
+def member_alias(group_id: str, user_key: str) -> str:
+    """按群分配成员别名：同一个 user_key 永远拿到同一个 成员N。"""
+    group = group_id.strip() if isinstance(group_id, str) else ""
+    key = user_key.strip() if isinstance(user_key, str) else ""
+    if not group or not key:
+        return ""
+    current = _current()
+    existing = current.member(group, key)
+    if existing:
+        return existing
+    used = set(current.members(group).values())
+    number = 1
+    while f"成员{number}" in used:
+        number += 1
+    alias = f"成员{number}"
+    current.remember_member(group, key, alias)
+    return alias

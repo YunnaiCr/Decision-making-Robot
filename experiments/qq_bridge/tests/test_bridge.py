@@ -600,3 +600,38 @@ def test_worker_exports_group_agent_db_from_context(monkeypatch, tmp_path):
     monkeypatch.delenv("GROUP_AGENT_DB", raising=False)
     compute({**live_payload("北京陶艺"), "context": {"store_db": db}}, "live")
     assert os.environ["GROUP_AGENT_DB"] == db
+
+
+@async_test
+async def test_payload_carries_the_group_id():
+    chat = GroupChat()
+    await chat.post("周六聚会")
+    await chat.generate()
+    assert chat.payload()["group_id"] == "20002"
+
+
+def test_worker_passes_group_id_to_the_orchestrator(monkeypatch):
+    from group_agent.models import FinalPlan
+
+    seen = {}
+
+    def fake_run(chat, understand_fn=None, plan_fn=None, express_fn=None, *, group_id=None):
+        seen["group_id"] = group_id
+        return FinalPlan(status="needs_input", message="先确认", questions=[])
+
+    monkeypatch.setattr(orchestrator, "run", fake_run)
+    compute({**live_payload("北京陶艺"), "group_id": "20002"}, "live")
+    assert seen["group_id"] == "20002"
+
+
+@async_test
+async def test_aliases_are_stable_across_sessions_in_the_same_group():
+    first = Session()
+    first.add(event("first", user="30003"), "first")
+    second = Session()
+    second.add(event("second", user="30004"), "second")
+    third = Session()
+    third.add(event("third", user="30004"), "third")
+    assert first.aliases["30003"] == "成员1"
+    assert second.aliases["30004"] == "成员2"
+    assert third.aliases["30004"] == "成员2"

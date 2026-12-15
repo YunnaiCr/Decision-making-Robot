@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 from pydantic import ValidationError
 
-from . import llm, privacy
+from . import llm, privacy, store
 from .models import (
     Anchor,
     ActionRequest,
@@ -89,6 +89,15 @@ def format_state(state: GroupState) -> str:
             lines.append("  - " + json.dumps(data, ensure_ascii=False))
     else:
         lines.append("  （无）")
+
+    if state.group_id:
+        tags = store.person_tags(state.group_id)
+        if tags:
+            lines.append("群成员长期标签（本群以前记住的偏好；本次聊天的新说法优先，不是已核实事实）：")
+            for item in tags:
+                label = {"diet": "忌口"}.get(item["kind"], item["kind"])
+                evidence = f"（原话：{item['evidence']}）" if item["evidence"] else ""
+                lines.append(f"  - {item['who']} {label}：{item['tag']}{evidence}")
 
     lines.append("已经查到的候选：")
     if state.found:
@@ -439,14 +448,30 @@ def to_final(
     )
 
 
+def remember_personal_tags(state: GroupState) -> None:
+    """把带名字的忌口约束记进本群的人物标签；预算/时间属于本次活动，不记。"""
+    if not state.group_id:
+        return
+    for c in state.constraints:
+        if c.kind != "diet" or not c.who:
+            continue
+        for who in c.who:
+            for tag in c.avoid:
+                store.record_person_tag(state.group_id, who, tag, "diet", c.evidence)
+
+
 def _run(
     chat: ChatLog,
     understand_fn: Callable[[ChatLog], GroupState] | None = None,
     plan_fn: Callable[[GroupState], PlannerDecision] | None = None,
     express_fn: Callable[[GroupState, FinalDraft, VerificationResult], str] | None = None,
+    *,
+    group_id: str | None = None,
 ) -> FinalPlan:
     """三个节点默认都用真模型；测试可以各塞一个假的进来。"""
     state = (understand_fn or understand)(chat)
+    state.group_id = group_id or ""
+    remember_personal_tags(state)
     context = ToolContext(state)
     decide = plan_fn or plan
 
@@ -513,10 +538,12 @@ def run(
     understand_fn: Callable[[ChatLog], GroupState] | None = None,
     plan_fn: Callable[[GroupState], PlannerDecision] | None = None,
     express_fn: Callable[[GroupState, FinalDraft, VerificationResult], str] | None = None,
+    *,
+    group_id: str | None = None,
 ) -> FinalPlan:
     """对外入口：整轮期间启用工具记忆，结束就关掉。"""
     begin_run()
     try:
-        return _run(chat, understand_fn, plan_fn, express_fn)
+        return _run(chat, understand_fn, plan_fn, express_fn, group_id=group_id)
     finally:
         end_run()
