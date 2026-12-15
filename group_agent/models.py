@@ -56,6 +56,7 @@ class Preference(ConstraintBase):
     kind: Literal["preference"] = "preference"
     avoid: list[str] = Field(default_factory=list)
     want: list[str] = Field(default_factory=list)
+    context: str = ""
 
     @model_validator(mode="after")
     def _need_one_side(self):
@@ -171,6 +172,16 @@ class Anchor(BaseModel):
     source: str = "geocode"
 
 
+class PersonNote(BaseModel):
+    """关于某人的长期事实/特征（不是好恶）：只作参考，不参与校验。"""
+    model_config = ConfigDict(extra="forbid")
+
+    who: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+    context: str = ""
+    evidence: str = ""
+
+
 class GroupState(BaseModel):
     """主循环共享的状态：约束、查到的候选、查到的其他事实、被打回的原因、还没搞清的事。"""
     goal: str = ""
@@ -188,6 +199,7 @@ class GroupState(BaseModel):
     answer_failures: list[str] = Field(default_factory=list)
     # 人物标签按群隔离：QQ 桥传真实群号，单机调用为空
     group_id: str = ""
+    person_notes: list[PersonNote] = Field(default_factory=list)
 
 
 class FinalPlan(BaseModel):
@@ -234,6 +246,7 @@ class StateDelta(BaseModel):
     add_constraints: list[Constraint] = Field(default_factory=list)
     drop_constraints: list[str] = Field(default_factory=list)
     unknowns: list[str] = Field(default_factory=list)
+    person_notes: list[PersonNote] = Field(default_factory=list)
 
 
 class PlannerDecision(BaseModel):

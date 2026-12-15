@@ -22,6 +22,7 @@ from .models import (
     FinalPlan,
     GroupState,
     MessageOut,
+    PersonNote,
     PlannerDecision,
     StateDelta,
     VerificationResult,
@@ -39,6 +40,7 @@ from .tools import (
 from .verifier import PRICE_KEY, verify
 
 _CONSTRAINT_ADAPTER = TypeAdapter(Constraint)
+_NOTE_ADAPTER = TypeAdapter(PersonNote)
 
 # 超过这么多步还没给出方案，就放弃。
 MAX_STEPS = 12
@@ -91,6 +93,12 @@ def format_state(state: GroupState) -> str:
             lines.append("  - " + json.dumps(data, ensure_ascii=False))
     else:
         lines.append("  （无）")
+
+    if state.person_notes:
+        lines.append("关于成员的事实/长期记忆（只是参考，不是本轮要求或已核实事实）：")
+        for note in state.person_notes:
+            context = f"（场合：{note.context}）" if note.context else ""
+            lines.append(f"  - {note.who}：{note.text}{context}")
 
     lines.append("已经查到的候选：")
     if state.found:
@@ -174,6 +182,7 @@ def apply_delta(state: GroupState, delta: StateDelta) -> GroupState:
 
     state.constraints = kept + added
     state.unknowns = list(state.unknowns) + list(delta.unknowns)
+    state.person_notes = list(state.person_notes) + list(delta.person_notes)
     return state
 
 
@@ -477,6 +486,34 @@ def remember_long_term_constraints(state: GroupState) -> None:
         store.remember_constraint(state.group_id, constraint_key(c), raw)
 
 
+def note_key(note: PersonNote) -> str:
+    data = note.model_dump(exclude={"evidence"}, exclude_none=True)
+    return json.dumps(data, ensure_ascii=False, sort_keys=True)
+
+
+def load_remembered_person_notes(state: GroupState) -> None:
+    if not state.group_id:
+        return
+    present = {note_key(n) for n in state.person_notes}
+    for raw in store.remembered_person_notes(state.group_id):
+        try:
+            note = _NOTE_ADAPTER.validate_python(json.loads(raw))
+        except (ValueError, ValidationError):
+            continue
+        key = note_key(note)
+        if key in present:
+            continue
+        state.person_notes.append(note)
+        present.add(key)
+
+
+def remember_person_notes(state: GroupState) -> None:
+    if not state.group_id:
+        return
+    for note in state.person_notes:
+        store.remember_person_note(state.group_id, note_key(note), note.model_dump_json(exclude_none=True))
+
+
 def _run(
     chat: ChatLog,
     understand_fn: Callable[[ChatLog], GroupState] | None = None,
@@ -490,6 +527,8 @@ def _run(
     state.group_id = group_id or ""
     load_remembered_constraints(state)
     remember_long_term_constraints(state)
+    load_remembered_person_notes(state)
+    remember_person_notes(state)
     context = ToolContext(state)
     decide = plan_fn or plan
 

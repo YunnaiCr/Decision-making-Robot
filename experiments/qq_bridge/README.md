@@ -183,4 +183,5 @@ QQ_BRIDGE_TLS_KEY=/etc/ssl/bot/key.pem
 
 长期偏好（桥会把真实 QQ 群号放进 payload 的 `group_id`）：理解层标成
 `scope="long_term"` 的 `preference` 约束按群隔离存在 `group_constraints` 表里，
-下次运行会加载进同一份本轮约束；`want` 只作参考，不参与校验。`@我 清空` 只清聊天记录，不动长期偏好。
+下次运行会加载进同一份本轮约束；`want` 只作参考，不参与校验。
+关于成员的事实/特征存在 `person_notes` 表（同样按群），只作参考。`@我 清空` 只清聊天记录，不动长期数据。

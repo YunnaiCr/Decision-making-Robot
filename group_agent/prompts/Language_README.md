@@ -203,3 +203,4 @@ CLI 输出调用次数、缓存命中、失败数和耗时，这些统计不自�
 已接入：全局词表（catalog_*）；按群的长期约束（group_constraints，只存 scope=long_term 的 preference）
 和成员别名（group_members）。同一份约束按 constraint_key 去重，本轮新说法优先于旧记录；
 更正/遗忘入口尚未实现，本次预算/时间/活动不会被自动持久化。
+关于成员的事实/特征（身高、听力等）按群存在 person_notes，只作参考；preference 的 context 表示适用场合。

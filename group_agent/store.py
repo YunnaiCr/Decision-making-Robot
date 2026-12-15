@@ -43,6 +43,13 @@ CREATE TABLE IF NOT EXISTS group_constraints (
     updated_at REAL NOT NULL,
     PRIMARY KEY (group_id, key)
 );
+CREATE TABLE IF NOT EXISTS person_notes (
+    group_id TEXT NOT NULL,
+    note_key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (group_id, note_key)
+);
 CREATE TABLE IF NOT EXISTS group_members (
     group_id TEXT NOT NULL,
     user_key TEXT NOT NULL,
@@ -75,6 +82,7 @@ class _MemoryStore:
     def __init__(self) -> None:
         self._types: dict[str, tuple[str, tuple[str, ...]]] = {}
         self._constraints: dict[tuple[str, str], str] = {}
+        self._notes: dict[tuple[str, str], str] = {}
         self._members: dict[tuple[str, str], str] = {}
 
     def record(self, type_text: str, category: str, tags: tuple[str, ...]) -> None:
@@ -88,6 +96,12 @@ class _MemoryStore:
 
     def constraints(self, group_id: str) -> list[str]:
         return [value for (group, _), value in sorted(self._constraints.items()) if group == group_id]
+
+    def remember_note(self, group_id: str, key: str, value: str) -> None:
+        self._notes[(group_id, key)] = value
+
+    def notes(self, group_id: str) -> list[str]:
+        return [value for (group, _), value in sorted(self._notes.items()) if group == group_id]
 
     def member(self, group_id: str, user_key: str) -> str | None:
         return self._members.get((group_id, user_key))
@@ -174,6 +188,25 @@ class _SqliteStore:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT value FROM group_constraints WHERE group_id = ? ORDER BY key", (group_id,)
+            ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def remember_note(self, group_id: str, key: str, value: str) -> None:
+        now = time.time()
+        with self._lock:
+            with self._conn:
+                self._conn.execute(
+                    "INSERT INTO person_notes(group_id, note_key, value, updated_at) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(group_id, note_key) DO UPDATE SET "
+                    "value = excluded.value, updated_at = excluded.updated_at",
+                    (group_id, key, value, now),
+                )
+
+    def notes(self, group_id: str) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT value FROM person_notes WHERE group_id = ? ORDER BY note_key", (group_id,)
             ).fetchall()
         return [str(row[0]) for row in rows]
 
@@ -297,6 +330,21 @@ def remembered_constraints(group_id: str) -> list[str]:
     if not group:
         return []
     return _current().constraints(group)
+
+
+def remember_person_note(group_id: str, key: str, value: str) -> None:
+    group = group_id.strip() if isinstance(group_id, str) else ""
+    clean_key = key.strip() if isinstance(key, str) else ""
+    if not group or not clean_key or not isinstance(value, str):
+        return
+    _current().remember_note(group, clean_key, value)
+
+
+def remembered_person_notes(group_id: str) -> list[str]:
+    group = group_id.strip() if isinstance(group_id, str) else ""
+    if not group:
+        return []
+    return _current().notes(group)
 
 
 def member_alias(group_id: str, user_key: str) -> str:

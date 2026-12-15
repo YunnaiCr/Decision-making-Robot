@@ -128,6 +128,14 @@ def test_current_chat_correction_replaces_old_requirements():
     assert delta.unknowns == []
 
 
+
+def test_person_note_and_context_example_is_grounded():
+    example = next(item for item in understanding.EXAMPLES if "人物事实" in item["note"])
+    delta = StateDelta.model_validate(example["delta"])
+    assert [note.text for note in delta.person_notes] == ["耳朵不太好，怕吵"]
+    prefs = [c for c in delta.add_constraints if c.kind == "preference"]
+    assert [c.context for c in prefs] == ["音乐会", "餐厅"]
+    assert all(c.scope == "long_term" and c.severity == "soft" for c in prefs)
 def test_allergy_label_preserves_the_food_not_a_similar_food():
     delta = StateDelta.model_validate(understanding.EXAMPLES[0]["delta"])
     preference = next(constraint for constraint in delta.add_constraints

@@ -2,8 +2,8 @@
 
 from group_agent import orchestrator, store, verifier
 from group_agent.models import (
-    Budget, Candidate, ChatLog, FinalDraft, GroupState, Message, PlannerDecision,
-    Preference, Slot,
+    Budget, Candidate, ChatLog, FinalDraft, GroupState, Message, PersonNote,
+    PlannerDecision, Preference, Slot,
 )
 
 
@@ -79,3 +79,32 @@ def test_only_preference_is_persisted_as_long_term():
         Budget(severity="hard", evidence="人均一百", per_person_max=100, scope="long_term")])
     orchestrator.run(_chat(), understand_fn=lambda _: state, plan_fn=_ask, group_id="20002")
     assert store.remembered_constraints("20002") == []
+
+
+def test_context_is_part_of_preference_identity():
+    a = Preference(severity="soft", evidence="x", want=["安静"], context="餐厅", scope="long_term")
+    b = Preference(severity="soft", evidence="x", want=["安静"], context="音乐会", scope="long_term")
+    same = Preference(severity="soft", evidence="别的话", want=["安静"], context="餐厅")
+    assert orchestrator.constraint_key(a) != orchestrator.constraint_key(b)
+    assert orchestrator.constraint_key(a) == orchestrator.constraint_key(same)
+
+
+def test_person_notes_are_remembered_and_loaded_per_group():
+    note = PersonNote(who="成员1", text="耳朵不太好，怕吵", evidence="我耳朵不太好")
+    state = GroupState(participants=["成员1"], person_notes=[note])
+    seen = {}
+
+    def capture(s):
+        seen["notes"] = [n.text for n in s.person_notes]
+        seen["text"] = orchestrator.format_state(s)
+        return _ask(s)
+
+    orchestrator.run(_chat(), understand_fn=lambda _: state, plan_fn=capture, group_id="20002")
+    assert store.remembered_person_notes("20002")
+    assert store.remembered_person_notes("20003") == []
+    assert "耳朵不太好" in seen["text"]
+    assert "关于成员的事实" in seen["text"]
+
+    orchestrator.run(_chat(), understand_fn=lambda _: GroupState(participants=["成员1"]),
+                     plan_fn=capture, group_id="20002")
+    assert seen["notes"] == ["耳朵不太好，怕吵"]

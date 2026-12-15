@@ -48,7 +48,8 @@ RULES = f"""
   不能依据静态词表宣布 KTV 不存在，也不把当前池为空当作活动不存在。
 - 约束里 scope=long_term 的是本群以前记住的长期偏好（目前只有 preference 会长期保存）：
   本次聊天的新说法优先；旧记录不是已核实事实，不要主动复述 evidence。
-  preference.want 只作参考，不参与校验，也不要求最终方案体现。
+  preference.want 只作参考，不参与校验，也不要求最终方案体现；带 context 的按当前场合判断是否适用。
+- 「关于成员的事实/长期记忆」（person_notes）只是参考，不是本轮要求；按当前活动/场合取舍。
 
 选择与组合工具
 - search_options 查新候选，filter_options 筛给定名单，rank_options 按 price / score / distance 排序。

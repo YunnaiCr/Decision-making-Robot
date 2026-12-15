@@ -35,7 +35,8 @@ RULES = f"""
 6. availability：从当天 0 点算分钟；只明确一端时另一端填 0 / 1440，who 填受限的人。
    「七点以后才有空」为 1140-1440；含糊的「晚上」不要擅定成 19:00。
 7. preference：avoid 是忌口/不喜欢的稳定标签（参与校验），常见映射：{v.render_aliases(v.AVOID_ALIASES)}；
-   want 是偏好/喜欢的东西，只作参考、不参与校验，可以是短语或长句，severity 用 soft。
+   want 是偏好/喜欢的东西，只作参考、不参与校验，可以是短语或长句，severity 用 soft；
+   want / avoid 可带 context 说明对什么场合或对象成立（如「餐厅」「音乐会」），不写就表示不限场合。
    这不是白名单，未列的忌口照样记录。不能把花生近似成海鲜，也不能凭候选缺标签宣称安全。
    过敏等明确禁忌记 hard，同时在 unknowns 保留需要核实成分的事项。
    只有用户明确说「平时/一直/以后/习惯」之类长期情况时，才标 scope="long_term"（目前只有 preference 适合长期）；
@@ -53,6 +54,8 @@ RULES = f"""
 10. 包间、噪音、容量、距离等没有对应的结构化字段。不要发明 kind，也不要把硬要求伪装成 preference 或 activity。
     硬要求（「必须有包间」）在 unknowns 保留原话、涉及的人、硬要求；不把这些要求一概降成软约束。
     软偏好（「最好安静些」）可以写进 preference.want（只作参考），不要放进 unknowns 当成未知。
+    关于某人的长期事实/特征（「耳朵不太好」「身高190」）写进 person_notes（who 写人、text 写事实、evidence 写原话），
+    不要放进 preference 或 unknowns。
     只保留用户说清楚的信息：「别太远」不能自行变成 max_distance=10。
 11. unknowns 还可以记录确实缺少且影响决策的信息。不要写自己的抽取过程解释。
     聊天里提到出发地、集合点、中途停靠点或返程地点（「我在XX」「从公司走」「晚上回学校」）时，
@@ -161,6 +164,22 @@ EXAMPLES: list[dict[str, Any]] = [
                        "evidence": "人均最多一百五", "per_person_max": 150},
                       {"kind": "preference", "id": "", "severity": "soft", "who": ["小禾"],
                        "evidence": "安静些就行", "want": ["安静些"]}],
+                  "unknowns": []},
+    },
+    {
+        "note": "长期偏好带场合，人物事实单独记",
+        "chat": ["01 小禾：我平时喜欢热闹的音乐会", "02 小禾：但吃饭的地方还是安静点好",
+                 "03 小禾：我耳朵不太好，太吵会难受", "04 阿青：周六去吧"],
+        "delta": {"participants": ["小禾", "阿青"],
+                  "add_constraints": [
+                      {"kind": "preference", "id": "", "severity": "soft", "who": ["小禾"],
+                       "evidence": "我平时喜欢热闹的音乐会", "want": ["热闹"],
+                       "context": "音乐会", "scope": "long_term"},
+                      {"kind": "preference", "id": "", "severity": "soft", "who": ["小禾"],
+                       "evidence": "吃饭的地方还是安静点好", "want": ["安静"],
+                       "context": "餐厅", "scope": "long_term"}],
+                  "person_notes": [
+                      {"who": "小禾", "text": "耳朵不太好，怕吵", "evidence": "我耳朵不太好，太吵会难受"}],
                   "unknowns": []},
     },
 ]
