@@ -8,7 +8,7 @@ from group_agent.models import (
     Availability,
     Budget,
     ChatLog,
-    Diet,
+    Preference,
     FinalDraft,
     GroupState,
     PlannerDecision,
@@ -61,21 +61,21 @@ def test_soft_constraint_is_ignored():
     assert result.passed is True
 
 
-def test_diet_blocks_hotpot():
+def test_preference_blocks_hotpot():
     draft = FinalDraft(participants=THREE, slots=[
         Slot(start_min=1065, end_min=1140, activity="dinner", place_id="p004", place_name="蜀香火锅"),
     ])
-    constraint = Diet(id="c-diet", severity="hard", evidence="小李：别吃火锅", avoid=["hotpot"])
+    constraint = Preference(id="c-diet", severity="hard", evidence="小李：别吃火锅", avoid=["hotpot"])
     result = verify([constraint], draft, PLACES, POOL)
     assert result.passed is False
     assert "hotpot" in result.violations[0].detail
 
 
-def test_diet_cannot_decide_without_place():
+def test_preference_cannot_decide_without_place():
     draft = FinalDraft(participants=THREE, slots=[
         Slot(start_min=1065, end_min=1140, activity="dinner", place_name="不认识的店"),
     ])
-    constraint = Diet(id="c-diet", severity="hard", evidence="小李：别吃火锅", avoid=["hotpot"])
+    constraint = Preference(id="c-diet", severity="hard", evidence="小李：别吃火锅", avoid=["hotpot"])
     result = verify([constraint], draft, PLACES, POOL)
     assert result.passed is True
     assert len(result.undecided) == 1
@@ -120,7 +120,7 @@ def test_missing_price_does_not_block_but_is_flagged():
 def test_apply_delta_assigns_ids():
     delta = StateDelta(add_constraints=[
         Budget(severity="hard", evidence="一人一百", per_person_max=100),
-        Diet(severity="hard", evidence="别吃火锅", avoid=["hotpot"]),
+        Preference(severity="hard", evidence="别吃火锅", avoid=["hotpot"]),
     ])
     state = apply_delta(GroupState(), delta)
     assert [c.id for c in state.constraints] == ["c1", "c2"]
@@ -134,7 +134,7 @@ def fake_understanding(chat: ChatLog) -> GroupState:
         participants=list(THREE),
         constraints=[
             budget(100),
-            Diet(id="c-diet", severity="hard", evidence="别吃火锅", avoid=["hotpot"]),
+            Preference(id="c-diet", severity="hard", evidence="别吃火锅", avoid=["hotpot"]),
             Availability(id="c-avail", severity="hard", evidence="三点之前不行",
                          who=["小王"], free_start_min=900, free_end_min=1440),
         ],
@@ -307,10 +307,10 @@ def test_express_gives_up_after_two_bad_attempts(monkeypatch):
         raise AssertionError("应该抛错")
 
 
-def test_diet_on_an_ingredient_nobody_labels_is_undecided():
+def test_preference_on_an_ingredient_nobody_labels_is_undecided():
     """「别点海鲜」时，没有任何候选标 seafood，只能给 undecided，不能给通过。"""
     draft = FinalDraft(participants=THREE, slots=two_slots())
-    constraints = [Diet(id="c1", severity="hard", evidence="别点海鲜", avoid=["seafood"])]
+    constraints = [Preference(id="c1", severity="hard", evidence="别点海鲜", avoid=["seafood"])]
 
     result = verify(constraints, draft, PLACES, POOL)
 
@@ -319,10 +319,10 @@ def test_diet_on_an_ingredient_nobody_labels_is_undecided():
     assert "seafood" in result.undecided[0].detail
 
 
-def test_diet_on_a_known_ingredient_still_decides():
+def test_preference_on_a_known_ingredient_still_decides():
     """hotpot 是认得的维度，所以照旧判得出来：没命中就通过，命中就否。"""
     pass_draft = FinalDraft(participants=THREE, slots=two_slots())
-    avoid_hotpot = [Diet(id="c1", severity="hard", evidence="别吃火锅", avoid=["hotpot"])]
+    avoid_hotpot = [Preference(id="c1", severity="hard", evidence="别吃火锅", avoid=["hotpot"])]
 
     passed_case = verify(avoid_hotpot, pass_draft, PLACES, POOL)
     assert passed_case.passed is True
@@ -343,7 +343,7 @@ def test_pool_decides_which_tags_count_as_known():
         Slot(start_min=900, end_min=1020, activity="dinner", place_id="p003",
              place_name="阿婆面馆", attrs={PRICE_KEY: 38}),
     ])
-    constraints = [Diet(id="c1", severity="hard", evidence="别吃火锅", avoid=["hotpot"])]
+    constraints = [Preference(id="c1", severity="hard", evidence="别吃火锅", avoid=["hotpot"])]
     only_the_noodle_shop = {"p003": PLACES["p003"]}
 
     narrow = verify(constraints, draft, only_the_noodle_shop, only_the_noodle_shop.values())

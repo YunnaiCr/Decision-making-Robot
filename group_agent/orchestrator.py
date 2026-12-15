@@ -8,7 +8,7 @@
 import json
 from typing import Any, Callable
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from . import llm, privacy, store
 from .models import (
@@ -37,6 +37,8 @@ from .tools import (
     places_by_id,
 )
 from .verifier import PRICE_KEY, verify
+
+_CONSTRAINT_ADAPTER = TypeAdapter(Constraint)
 
 # 超过这么多步还没给出方案，就放弃。
 MAX_STEPS = 12
@@ -89,15 +91,6 @@ def format_state(state: GroupState) -> str:
             lines.append("  - " + json.dumps(data, ensure_ascii=False))
     else:
         lines.append("  （无）")
-
-    if state.group_id:
-        tags = store.person_tags(state.group_id)
-        if tags:
-            lines.append("群成员长期标签（本群以前记住的偏好；本次聊天的新说法优先，不是已核实事实）：")
-            for item in tags:
-                label = {"diet": "忌口"}.get(item["kind"], item["kind"])
-                evidence = f"（原话：{item['evidence']}）" if item["evidence"] else ""
-                lines.append(f"  - {item['who']} {label}：{item['tag']}{evidence}")
 
     lines.append("已经查到的候选：")
     if state.found:
@@ -448,16 +441,40 @@ def to_final(
     )
 
 
-def remember_personal_tags(state: GroupState) -> None:
-    """把带名字的忌口约束记进本群的人物标签；预算/时间属于本次活动，不记。"""
+def constraint_key(c: Constraint) -> str:
+    """同一份约束的稳定身份：忽略运行内 id、原话和作用域。"""
+    data = c.model_dump(exclude={"id", "evidence", "scope"}, exclude_none=True)
+    return json.dumps(data, ensure_ascii=False, sort_keys=True)
+
+
+def load_remembered_constraints(state: GroupState) -> None:
+    """把本群以前记住的长期偏好加载进本轮约束；本轮已经说了的以本轮为准。"""
+    if not state.group_id:
+        return
+    present = {constraint_key(c) for c in state.constraints}
+    for raw in store.remembered_constraints(state.group_id):
+        try:
+            c = _CONSTRAINT_ADAPTER.validate_python(json.loads(raw))
+        except (ValueError, ValidationError):
+            continue
+        key = constraint_key(c)
+        if key in present:
+            continue
+        c = c.model_copy(update={"id": f"c{state.next_id}", "scope": "long_term"})
+        state.next_id += 1
+        state.constraints.append(c)
+        present.add(key)
+
+
+def remember_long_term_constraints(state: GroupState) -> None:
+    """只持久化明确标成长期、且属于 preference 的约束。"""
     if not state.group_id:
         return
     for c in state.constraints:
-        if c.kind != "diet" or not c.who:
+        if c.scope != "long_term" or c.kind != "preference":
             continue
-        for who in c.who:
-            for tag in c.avoid:
-                store.record_person_tag(state.group_id, who, tag, "diet", c.evidence)
+        raw = json.dumps(c.model_dump(exclude={"id"}, exclude_none=True), ensure_ascii=False)
+        store.remember_constraint(state.group_id, constraint_key(c), raw)
 
 
 def _run(
@@ -471,7 +488,8 @@ def _run(
     """三个节点默认都用真模型；测试可以各塞一个假的进来。"""
     state = (understand_fn or understand)(chat)
     state.group_id = group_id or ""
-    remember_personal_tags(state)
+    load_remembered_constraints(state)
+    remember_long_term_constraints(state)
     context = ToolContext(state)
     decide = plan_fn or plan
 

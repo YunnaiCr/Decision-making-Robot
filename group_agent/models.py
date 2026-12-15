@@ -19,13 +19,15 @@ class Severity(str, Enum):
 
 
 class ConstraintBase(BaseModel):
-    """所有约束共有的四样：编号、硬度、涉及的人、原话。"""
+    """所有约束共有的五样：编号、硬度、涉及的人、原话、作用域。"""
     model_config = ConfigDict(extra="forbid")
 
     id: str = ""
     severity: Severity
     who: list[str] = Field(default_factory=list)
     evidence: str
+    # run = 只在本次方案有效；long_term = 按群记住、下次还生效（目前只有 preference 会持久化）
+    scope: Literal["run", "long_term"] = "run"
 
 
 class Budget(ConstraintBase):
@@ -49,10 +51,17 @@ class Availability(ConstraintBase):
     free_end_min: int = Field(ge=0, le=1440)
 
 
-class Diet(ConstraintBase):
-    """不能碰的东西，匹配 Candidate.tags。"""
-    kind: Literal["diet"] = "diet"
-    avoid: list[str] = Field(min_length=1)
+class Preference(ConstraintBase):
+    """个人好恶：avoid 是忌口/不喜欢的稳定标签（参与校验）；want 只作参考（可为短语或长句）。"""
+    kind: Literal["preference"] = "preference"
+    avoid: list[str] = Field(default_factory=list)
+    want: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _need_one_side(self):
+        if not self.avoid and not self.want:
+            raise ValueError("preference 至少要给 avoid 或 want")
+        return self
 
 
 class Activity(ConstraintBase):
@@ -62,7 +71,7 @@ class Activity(ConstraintBase):
 
 
 Constraint = Annotated[
-    Budget | Diet | Availability | Activity,
+    Budget | Preference | Availability | Activity,
     Field(discriminator="kind"),
 ]
 

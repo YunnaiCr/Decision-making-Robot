@@ -181,6 +181,6 @@ QQ_BRIDGE_TLS_KEY=/etc/ssl/bot/key.pem
 不设置就只在内存里，进程退出即失。
 
 
-人物标签（桥会把真实 QQ 群号放进 payload 的 `group_id`）：按群隔离存在同一个库的
-`person_tags` 表里。当前只会把本轮理解出的、带名字的忌口约束记成标签（`diet`），
-预算和时间属于本次活动，不记；`@我 清空` 只清聊天记录，不动人物标签。
+长期偏好（桥会把真实 QQ 群号放进 payload 的 `group_id`）：理解层标成
+`scope="long_term"` 的 `preference` 约束按群隔离存在 `group_constraints` 表里，
+下次运行会加载进同一份本轮约束；`want` 只作参考，不参与校验。`@我 清空` 只清聊天记录，不动长期偏好。

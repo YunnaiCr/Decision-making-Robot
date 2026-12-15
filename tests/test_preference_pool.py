@@ -1,6 +1,6 @@
 """忌口判定：命中优先级、未命中一律未核实、判据范围由 pool 决定。"""
 
-from group_agent.models import Candidate, Diet, FinalDraft, Slot
+from group_agent.models import Candidate, Preference, FinalDraft, Slot
 from group_agent.verifier import verify
 
 
@@ -20,8 +20,8 @@ def draft_of(place: Candidate) -> FinalDraft:
     )
 
 
-def spicy_rule() -> list[Diet]:
-    return [Diet(id="c1", severity="hard", evidence="小李不能吃辣", avoid=["spicy"])]
+def spicy_rule() -> list[Preference]:
+    return [Preference(id="c1", severity="hard", evidence="小李不能吃辣", avoid=["spicy"])]
 
 
 def test_remote_place_with_avoided_tag_is_blocked():
@@ -41,7 +41,7 @@ def test_no_hit_is_undecided_not_passed():
 
 def test_unknown_dimension_says_so():
     """整个池子都没标过这个标签时，理由要说「没有任何候选标注」，而不是「没标」。"""
-    rule = [Diet(id="c1", severity="hard", evidence="别点海鲜", avoid=["seafood"])]
+    rule = [Preference(id="c1", severity="hard", evidence="别点海鲜", avoid=["seafood"])]
     result = verify(rule, draft_of(NOODLE), {NOODLE.place_id: NOODLE}, [NOODLE])
     assert result.passed is True
     assert "没有任何候选标注" in result.undecided[0].detail

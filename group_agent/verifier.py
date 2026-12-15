@@ -8,8 +8,8 @@ from .models import (
     Budget,
     Candidate,
     Constraint,
-    Diet,
     FinalDraft,
+    Preference,
     VerificationResult,
     Verdict,
 )
@@ -53,19 +53,21 @@ def check_budget(c: Budget, draft: FinalDraft, places: dict[str, Candidate]) -> 
     )
 
 
-def check_diet(
-    c: Diet,
+def check_preference(
+    c: Preference,
     draft: FinalDraft,
     places: dict[str, Candidate],
     pool_tags: set[str],
 ) -> Verdict:
-    """忌口：先看方案的店有没有命中，再谈「我们有没有这个维度的数据」。
+    """偏好：只有 avoid 参与校验（先看命中，再谈有没有这个维度的数据）；want 只作参考。
 
     顺序很重要：命中就是命中，跟认不认得这个标签无关。否则把本地数据撤掉之后，
     一家明确标了 spicy 的远程店会因为「没有任何候选标过 spicy」被直接放过。
 
     没命中也不等于安全：拿不到成分证据就只能说未核实，所以结尾返回 None。
     """
+    if not c.avoid:
+        return Verdict(constraint_id=c.id, ok=True, detail="偏好只作参考")
     for slot in draft.slots:
         if slot.place_id is None:
             return Verdict(constraint_id=c.id, ok=None, detail="这个活动没有 place_id")
@@ -121,7 +123,7 @@ def check_activity(c: Activity, draft: FinalDraft, places: dict[str, Candidate])
 # 约束种类 -> 检查函数。加一种约束就在这里注册。
 CHECKERS = {
     "budget": check_budget,
-    "diet": check_diet,
+    "preference": check_preference,
     "activity": check_activity,
     "availability": check_availability,
 }
@@ -149,8 +151,8 @@ def verify(
         checker = CHECKERS.get(c.kind)
         if checker is None:
             continue
-        if c.kind == "diet":
-            verdict = check_diet(c, draft, places, pool_tags)
+        if c.kind == "preference":
+            verdict = check_preference(c, draft, places, pool_tags)
         else:
             verdict = checker(c, draft, places)
         if verdict.ok is False:

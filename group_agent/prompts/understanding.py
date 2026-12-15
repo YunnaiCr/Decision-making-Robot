@@ -34,9 +34,12 @@ RULES = f"""
 5. budget：人均上限 per_person_max / 总价上限 total_max，至少给一个，金额不猜。
 6. availability：从当天 0 点算分钟；只明确一端时另一端填 0 / 1440，who 填受限的人。
    「七点以后才有空」为 1140-1440；含糊的「晚上」不要擅定成 19:00。
-7. diet：avoid 保留准确语义的稳定标签。常见映射：{v.render_aliases(v.DIET_ALIASES)}。
+7. preference：avoid 是忌口/不喜欢的稳定标签（参与校验），常见映射：{v.render_aliases(v.AVOID_ALIASES)}；
+   want 是偏好/喜欢的东西，只作参考、不参与校验，可以是短语或长句，severity 用 soft。
    这不是白名单，未列的忌口照样记录。不能把花生近似成海鲜，也不能凭候选缺标签宣称安全。
    过敏等明确禁忌记 hard，同时在 unknowns 保留需要核实成分的事项。
+   只有用户明确说「平时/一直/以后/习惯」之类长期情况时，才标 scope="long_term"（目前只有 preference 适合长期）；
+   本次的预算、时间、活动和其他要求默认 scope="run"。
 8. activity：want 使用稳定的活动标识，方案中的 Slot.activity 必须用同一个词。
    常见映射：{v.render_aliases(v.ACTIVITY_ALIASES)}。
    活动名不是固定清单。新活动使用准确、稳定的标识（可用 snake_case 英文；
@@ -47,8 +50,9 @@ RULES = f"""
 日期与未结构化要求
 9. date 只有完整且明确的日历日期才填 YYYY-MM-DD。未给年份也不能猜。
    「周六」「明天」先填 null，并在 unknowns 保留日期原话；不得自行换算。
-10. 包间、噪音、容量、距离等没有对应约束类型。不要发明 kind 或塞入 diet。
-    在 unknowns 保留原话、涉及的人、硬要求或偏好；不把这些要求一概降成软约束。
+10. 包间、噪音、容量、距离等没有对应的结构化字段。不要发明 kind，也不要把硬要求伪装成 preference 或 activity。
+    硬要求（「必须有包间」）在 unknowns 保留原话、涉及的人、硬要求；不把这些要求一概降成软约束。
+    软偏好（「最好安静些」）可以写进 preference.want（只作参考），不要放进 unknowns 当成未知。
     只保留用户说清楚的信息：「别太远」不能自行变成 max_distance=10。
 11. unknowns 还可以记录确实缺少且影响决策的信息。不要写自己的抽取过程解释。
     聊天里提到出发地、集合点、中途停靠点或返程地点（「我在XX」「从公司走」「晚上回学校」）时，
@@ -74,11 +78,12 @@ EXAMPLES: list[dict[str, Any]] = [
                  "evidence": "我七点以后才有空", "free_start_min": 1140, "free_end_min": 1440},
                 {"kind": "budget", "id": "", "severity": "hard", "who": [],
                  "evidence": "人均八十以内", "per_person_max": 80},
-                {"kind": "diet", "id": "", "severity": "hard", "who": ["小雨"],
+                {"kind": "preference", "id": "", "severity": "hard", "who": ["小雨"],
                  "evidence": "别点海鲜，我过敏", "avoid": ["seafood"]},
+                {"kind": "preference", "id": "", "severity": "soft", "who": ["阿哲"],
+                 "evidence": "最好安静点，能聊得开", "want": ["安静点", "能聊得开"]},
             ],
-            "unknowns": ["小雨的硬要求：别点海鲜，我过敏；需要核实食物成分",
-                         "阿哲的偏好：最好安静点，能聊得开；可结合候选属性选择"],
+            "unknowns": ["小雨的硬要求：别点海鲜，我过敏；需要核实食物成分"],
         },
     },
     {
@@ -120,7 +125,7 @@ EXAMPLES: list[dict[str, Any]] = [
             "add_constraints": [
                 {"kind": "activity", "id": "", "severity": "soft", "who": ["小王"],
                  "evidence": "想玩桌游", "want": ["board_game"]},
-                {"kind": "diet", "id": "", "severity": "hard", "who": ["小李"],
+                {"kind": "preference", "id": "", "severity": "hard", "who": ["小李"],
                  "evidence": "别吃火锅，上次吃伤了", "avoid": ["hotpot"]},
             ],
             "unknowns": ["日期原话：周六下午；日历日期未确认", "小李提到饮食禁忌；是否安排用餐尚未确认"],
@@ -136,10 +141,13 @@ EXAMPLES: list[dict[str, Any]] = [
         "note": "陌生属性保留原话，由上下文判断硬度",
         "chat": ["01 小禾：想找个能坐着聊天的地方", "02 阿青：推婴儿车进出时必须不用搬车上楼",
                  "03 小禾：灯光柔和些最好，实在没有也行"],
-        "delta": {"participants": ["小禾", "阿青"], "add_constraints": [],
-                  "unknowns": ["小禾的偏好：想找个能坐着聊天的地方",
-                               "阿青的硬要求：推婴儿车进出时必须不用搬车上楼",
-                               "小禾的偏好：灯光柔和些最好，实在没有也行"]},
+        "delta": {"participants": ["小禾", "阿青"],
+                  "add_constraints": [
+                      {"kind": "preference", "id": "", "severity": "soft", "who": ["小禾"],
+                       "evidence": "想找个能坐着聊天的地方", "want": ["能坐着聊天的地方"]},
+                      {"kind": "preference", "id": "", "severity": "soft", "who": ["小禾"],
+                       "evidence": "灯光柔和些最好，实在没有也行", "want": ["灯光柔和些"]}],
+                  "unknowns": ["阿青的硬要求：推婴儿车进出时必须不用搬车上楼"]},
     },
     {
         "note": "已撤回要求以当前聊天最后确认为准",
@@ -150,23 +158,25 @@ EXAMPLES: list[dict[str, Any]] = [
                       {"kind": "activity", "id": "", "severity": "hard", "who": [],
                        "evidence": "那就吃饭", "want": ["dinner"]},
                       {"kind": "budget", "id": "", "severity": "hard", "who": ["小禾"],
-                       "evidence": "人均最多一百五", "per_person_max": 150}],
-                  "unknowns": ["小禾的偏好：安静些就行"]},
+                       "evidence": "人均最多一百五", "per_person_max": 150},
+                      {"kind": "preference", "id": "", "severity": "soft", "who": ["小禾"],
+                       "evidence": "安静些就行", "want": ["安静些"]}],
+                  "unknowns": []},
     },
 ]
 
 COUNTER_EXAMPLES = [
     {"input": "最好一百以内，贵一点也行", "wrong": "budget severity=hard",
      "why": "数字是偏好的目标，不是不可突破的上限", "correct": "budget severity=soft"},
-    {"input": "必须有包间", "wrong": 'diet avoid=["no_private_room"]',
+    {"input": "必须有包间", "wrong": 'preference avoid=["no_private_room"]',
      "why": "属性要求不能伪装成忌口", "correct": "unknowns 保留原话及硬度，规划按实际属性查询"},
-    {"input": "别点花生，我过敏", "wrong": 'diet avoid=["seafood"]',
-     "why": "不能用另一种食物近似替换", "correct": 'diet avoid=["peanut"]，hard，并保留成分待核实项'},
+    {"input": "别点花生，我过敏", "wrong": 'preference avoid=["seafood"]',
+     "why": "不能用另一种食物近似替换", "correct": 'preference avoid=["peanut"]，hard，并保留成分待核实项'},
     {"input": "想做陶艺", "wrong": "词表里没有陶艺，所以删除要求",
      "why": "词表只是常见叫法示例", "correct": 'activity want=["pottery"]，soft'},
     {"input": "想玩桌游；别吃火锅", "wrong": "桌游和晚饭都是 hard 必做活动",
      "why": "活动提议不是确认，忌口也不自动确认用餐", "correct": "保留桌游 soft 和火锅禁忌，用餐范围未确认"},
-    {"input": "推婴儿车进出时必须不用搬车上楼", "wrong": "新建 accessibility 类型或塞进 diet",
+    {"input": "推婴儿车进出时必须不用搬车上楼", "wrong": "新建 accessibility 类型或塞进 preference",
      "why": "当前契约没有该类型，不应为归类改变原意", "correct": "unknowns 保留原话、提出者和硬要求性质"},
     {"input": "先说必须包间、人均最多一百，后明确改成不用包间、人均最多一百五",
      "wrong": "继续保留包间硬要求和旧预算100", "why": "旧要求已被同一人在当前聊天中撤回或替换",

@@ -46,8 +46,9 @@ RULES = f"""
 - 不确定品类或属性时先 catalog 看当前可见候选；已知目录或已有充分候选时不要重复发现。
 - 当前可见候选是本轮注入的池加本轮已登记的远程候选；catalog 不证明外部世界也没有。
   不能依据静态词表宣布 KTV 不存在，也不把当前池为空当作活动不存在。
-- 状态里的「群成员长期标签」是本群以前记住的个人偏好：可作参考，本次聊天的新说法优先；
-  旧标签不是已核实事实，不要主动复述其中的原话。
+- 约束里 scope=long_term 的是本群以前记住的长期偏好（目前只有 preference 会长期保存）：
+  本次聊天的新说法优先；旧记录不是已核实事实，不要主动复述 evidence。
+  preference.want 只作参考，不参与校验，也不要求最终方案体现。
 
 选择与组合工具
 - search_options 查新候选，filter_options 筛给定名单，rank_options 按 price / score / distance 排序。
@@ -330,7 +331,7 @@ EXAMPLES: list[dict[str, Any]] = [
                   "reason": "远程登记资料可复用，价格缺失时仍需保留缺口"}},
     {"case": "tag_conflict", "note": "分类漏标签不能消除已有明确冲突",
      "state": _state(goal="在北京找晚饭，别吃火锅", participants=["小禾"],
-                     constraints=[{"kind": "diet", "id": "c1", "severity": "hard", "who": ["小禾"],
+                     constraints=[{"kind": "preference", "id": "c1", "severity": "hard", "who": ["小禾"],
                                    "evidence": "别吃火锅", "avoid": ["hotpot"]}],
                      found={"remote": [_REMOTE_HOTPOT]}),
      "decision": {"kind": "act", "action": {"tool": "search_remote",
@@ -351,7 +352,7 @@ EXAMPLES: list[dict[str, Any]] = [
     {"case": "peanut_advice", "note": "保留禁忌，给带提醒的待确认方案，不等于安全确认",
      "state": _state(goal="考虑火锅，但花生过敏情况待确认", date="2026-12-02", participants=["小雨"],
                      constraints=[
-                         {"kind": "diet", "id": "c1", "severity": "hard", "who": ["小雨"],
+                         {"kind": "preference", "id": "c1", "severity": "hard", "who": ["小雨"],
                           "evidence": "我花生过敏", "avoid": ["peanut"]},
                          {"kind": "budget", "id": "c2", "severity": "hard", "who": [],
                           "evidence": "人均一百以内", "per_person_max": 100}],
@@ -377,7 +378,7 @@ EXAMPLES: list[dict[str, Any]] = [
                   "reason": "本次无法核实天气，可以先考虑室内备选；不反复调用同参数，也不声称户外活动无解"}},
     {"case": "allergy", "note": "缺少成分证据不能当过敏要求已满足",
      "state": _state(found={"restaurant": [_DINNER]}, constraints=[
-         {"kind": "diet", "id": "c1", "severity": "hard", "who": ["小李"],
+         {"kind": "preference", "id": "c1", "severity": "hard", "who": ["小李"],
           "evidence": "我海鲜过敏，不能碰", "avoid": ["seafood"]}],
                      unknowns=["小李海鲜过敏；现有资料没有成分或交叉接触说明"]),
      "decision": {"kind": "ask", "questions": ["能否向餐厅确认不含海鲜，并确认能否避免交叉接触？"],

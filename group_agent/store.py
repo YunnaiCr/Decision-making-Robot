@@ -1,4 +1,4 @@
-"""全局词表：分类器见过的品类和标签，可持久化到 SQLite，跨群共享。
+"""持久化：全局词表（跨群共享）+ 按群的长期约束和成员别名。
 
 运行时默认是内存实现（测试不碰文件）；设置 GROUP_AGENT_DB 后落盘。
 """
@@ -36,14 +36,12 @@ CREATE TABLE IF NOT EXISTS catalog_category_tags (
     updated_at REAL NOT NULL,
     PRIMARY KEY (category, tag)
 );
-CREATE TABLE IF NOT EXISTS person_tags (
+CREATE TABLE IF NOT EXISTS group_constraints (
     group_id TEXT NOT NULL,
-    who TEXT NOT NULL,
-    tag TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    evidence TEXT NOT NULL DEFAULT '',
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
     updated_at REAL NOT NULL,
-    PRIMARY KEY (group_id, who, tag, kind)
+    PRIMARY KEY (group_id, key)
 );
 CREATE TABLE IF NOT EXISTS group_members (
     group_id TEXT NOT NULL,
@@ -76,7 +74,7 @@ def _clean_tags(tags: Iterable[Any] | str | None) -> tuple[str, ...]:
 class _MemoryStore:
     def __init__(self) -> None:
         self._types: dict[str, tuple[str, tuple[str, ...]]] = {}
-        self._people: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        self._constraints: dict[tuple[str, str], str] = {}
         self._members: dict[tuple[str, str], str] = {}
 
     def record(self, type_text: str, category: str, tags: tuple[str, ...]) -> None:
@@ -85,15 +83,11 @@ class _MemoryStore:
     def known(self, type_text: str) -> tuple[str, tuple[str, ...]] | None:
         return self._types.get(type_text)
 
-    def record_person(self, group_id: str, who: str, tag: str, kind: str, evidence: str) -> None:
-        self._people[(group_id, who, kind, tag)] = {
-            "group_id": group_id, "who": who, "tag": tag, "kind": kind,
-            "evidence": evidence, "updated_at": time.time(),
-        }
+    def remember_constraint(self, group_id: str, key: str, value: str) -> None:
+        self._constraints[(group_id, key)] = value
 
-    def people(self, group_id: str) -> list[dict[str, Any]]:
-        rows = [dict(row) for key, row in self._people.items() if key[0] == group_id]
-        return sorted(rows, key=lambda row: (row["who"], row["kind"], row["tag"]))
+    def constraints(self, group_id: str) -> list[str]:
+        return [value for (group, _), value in sorted(self._constraints.items()) if group == group_id]
 
     def member(self, group_id: str, user_key: str) -> str | None:
         return self._members.get((group_id, user_key))
@@ -164,17 +158,24 @@ class _SqliteStore:
                         (category, tag, now),
                     )
 
-    def record_person(self, group_id: str, who: str, tag: str, kind: str, evidence: str) -> None:
+    def remember_constraint(self, group_id: str, key: str, value: str) -> None:
         now = time.time()
         with self._lock:
             with self._conn:
                 self._conn.execute(
-                    "INSERT INTO person_tags(group_id, who, tag, kind, evidence, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?) "
-                    "ON CONFLICT(group_id, who, tag, kind) DO UPDATE SET "
-                    "evidence = excluded.evidence, updated_at = excluded.updated_at",
-                    (group_id, who, tag, kind, evidence, now),
+                    "INSERT INTO group_constraints(group_id, key, value, updated_at) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(group_id, key) DO UPDATE SET "
+                    "value = excluded.value, updated_at = excluded.updated_at",
+                    (group_id, key, value, now),
                 )
+
+    def constraints(self, group_id: str) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT value FROM group_constraints WHERE group_id = ? ORDER BY key", (group_id,)
+            ).fetchall()
+        return [str(row[0]) for row in rows]
 
     def member(self, group_id: str, user_key: str) -> str | None:
         with self._lock:
@@ -202,18 +203,6 @@ class _SqliteStore:
                     "alias = excluded.alias, updated_at = excluded.updated_at",
                     (group_id, user_key, alias, now),
                 )
-
-    def people(self, group_id: str) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT who, tag, kind, evidence, updated_at FROM person_tags "
-                "WHERE group_id = ? ORDER BY who, kind, tag", (group_id,)
-            ).fetchall()
-        return [
-            {"group_id": group_id, "who": who, "tag": tag, "kind": kind,
-             "evidence": evidence, "updated_at": updated_at}
-            for who, tag, kind, evidence, updated_at in rows
-        ]
 
     def known(self, type_text: str) -> tuple[str, tuple[str, ...]] | None:
         with self._lock:
@@ -294,22 +283,20 @@ def vocabulary() -> dict[str, Any]:
     return _current().vocabulary()
 
 
-def record_person_tag(group_id: str, who: str, tag: str, kind: str = "diet", evidence: str = "") -> None:
-    """记一条群成员标签。group_id 是真实群号；who 是模型看到的成员别名/名字。"""
+def remember_constraint(group_id: str, key: str, value: str) -> None:
+    """按群记住一份长期约束；group_id 是真实群号，key 是稳定身份（去重用）。"""
     group = group_id.strip() if isinstance(group_id, str) else ""
-    person = who.strip() if isinstance(who, str) else ""
-    cleaned_tag = _clean(tag)
-    cleaned_kind = _clean(kind) or "pref"
-    if not group or not person or not cleaned_tag:
+    clean_key = key.strip() if isinstance(key, str) else ""
+    if not group or not clean_key or not isinstance(value, str):
         return
-    _current().record_person(group, person, cleaned_tag, cleaned_kind, str(evidence or "")[:200])
+    _current().remember_constraint(group, clean_key, value)
 
 
-def person_tags(group_id: str) -> list[dict[str, Any]]:
+def remembered_constraints(group_id: str) -> list[str]:
     group = group_id.strip() if isinstance(group_id, str) else ""
     if not group:
         return []
-    return _current().people(group)
+    return _current().constraints(group)
 
 
 def member_alias(group_id: str, user_key: str) -> str:

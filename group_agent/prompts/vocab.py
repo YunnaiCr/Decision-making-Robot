@@ -11,7 +11,7 @@ ACTIVITY_ALIASES = {
 }
 
 # 保留相同语义，不代表候选已经被证明不含某种成分。
-DIET_ALIASES = {"火锅": "hotpot", "辣": "spicy", "海鲜": "seafood", "花生": "peanut"}
+AVOID_ALIASES = {"火锅": "hotpot", "辣": "spicy", "海鲜": "seafood", "花生": "peanut"}
 
 
 def render_aliases(aliases: dict[str, str]) -> str:

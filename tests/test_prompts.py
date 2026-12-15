@@ -91,23 +91,27 @@ def test_activity_alternatives_are_not_conjunctive_constraints():
     assert any("二选一" in item for item in delta.unknowns)
 
 
-def test_activity_suggestion_and_diet_do_not_impose_dinner():
+def test_activity_suggestion_and_preference_do_not_impose_dinner():
     example = next(item for item in understanding.EXAMPLES if "不自动确认" in item["note"])
     delta = StateDelta.model_validate(example["delta"])
     activities = [constraint for constraint in delta.add_constraints if constraint.kind == "activity"]
     assert len(activities) == 1
     assert activities[0].want == ["board_game"] and activities[0].severity == "soft"
-    diet = next(constraint for constraint in delta.add_constraints if constraint.kind == "diet")
-    assert diet.avoid == ["hotpot"] and diet.severity == "hard"
+    preference = next(constraint for constraint in delta.add_constraints
+                      if constraint.kind == "preference")
+    assert preference.avoid == ["hotpot"] and preference.severity == "hard"
     assert any("用餐" in item and "未确认" in item for item in delta.unknowns)
 
 
 def test_novel_attributes_remain_grounded_natural_language():
     example = next(item for item in understanding.EXAMPLES if "陌生属性" in item["note"])
     delta = StateDelta.model_validate(example["delta"])
-    assert delta.add_constraints == []
-    assert any("阿青的硬要求" in item and "必须不用搬车上楼" in item for item in delta.unknowns)
-    assert any("小禾的偏好" in item and "灯光柔和些最好" in item for item in delta.unknowns)
+    wants = [c for c in delta.add_constraints if c.kind == "preference"]
+    assert len(wants) == 2 and all(c.severity == "soft" for c in wants)
+    assert wants[0].want == ["能坐着聊天的地方"]
+    assert wants[1].want == ["灯光柔和些"]
+    assert any("阿青的硬要求" in item and "必须不用搬车" in item for item in delta.unknowns)
+    assert all("小禾的偏好" not in item for item in delta.unknowns)
     assert all(not re.search(r"\d", item) for item in delta.unknowns)
 
 
@@ -117,16 +121,20 @@ def test_current_chat_correction_replaces_old_requirements():
     budget = next(constraint for constraint in delta.add_constraints if constraint.kind == "budget")
     assert budget.per_person_max == 150 and budget.severity == "hard"
     assert budget.evidence in _chat(example).messages[-1].text
+    preference = next(constraint for constraint in delta.add_constraints
+                      if constraint.kind == "preference")
+    assert preference.want == ["安静些"] and preference.severity == "soft"
     assert all("包间" not in item for item in delta.unknowns)
-    assert any("偏好" in item and "安静些就行" in item for item in delta.unknowns)
+    assert delta.unknowns == []
 
 
 def test_allergy_label_preserves_the_food_not_a_similar_food():
     delta = StateDelta.model_validate(understanding.EXAMPLES[0]["delta"])
-    diet = next(constraint for constraint in delta.add_constraints if constraint.kind == "diet")
-    assert diet.avoid == ["seafood"]
-    assert diet.severity == "hard"
-    assert vocab.DIET_ALIASES["花生"] != vocab.DIET_ALIASES["海鲜"]
+    preference = next(constraint for constraint in delta.add_constraints
+                      if constraint.kind == "preference")
+    assert preference.avoid == ["seafood"]
+    assert preference.severity == "hard"
+    assert vocab.AVOID_ALIASES["花生"] != vocab.AVOID_ALIASES["海鲜"]
 
 
 @pytest.mark.parametrize("example", planning.EXAMPLES, ids=lambda example: example["case"])
@@ -248,14 +256,14 @@ def test_route_fallback_example_needs_actual_distance_data(monkeypatch, has_coor
         assert not fallback.ok and fallback.error.kind == "not_found"
 
 
-@pytest.mark.parametrize("case", ["pass", "over_budget", "unverified_diet"])
+@pytest.mark.parametrize("case", ["pass", "over_budget", "unverified_preference"])
 def test_self_check_example_uses_current_constraints_and_keeps_undecided(case):
     example = _scenario("self_check")
     state_data = copy.deepcopy(example["state"])
     if case == "over_budget":
         state_data["constraints"][0].update(per_person_max=80, evidence="人均八十以内")
-    elif case == "unverified_diet":
-        state_data["constraints"].append({"kind": "diet", "id": "c4", "severity": "hard",
+    elif case == "unverified_preference":
+        state_data["constraints"].append({"kind": "preference", "id": "c4", "severity": "hard",
                                           "who": ["小李"], "evidence": "海鲜过敏", "avoid": ["seafood"]})
     state = GroupState.model_validate(state_data)
     action = ActionRequest.model_validate(example["decision"]["action"])
@@ -271,7 +279,7 @@ def test_self_check_example_uses_current_constraints_and_keeps_undecided(case):
     assert observation.data["passed"] is (case != "over_budget")
     if case == "over_budget":
         assert observation.data["violations"][0]["constraint_id"] == "c1"
-    if case == "unverified_diet":
+    if case == "unverified_preference":
         assert observation.data["undecided"][0]["constraint_id"] == "c4"
 
 

@@ -87,7 +87,7 @@ e01 里，先要确认有没有合适的桌游店，才能决定晚餐排在哪�
 ```text
 verifier.py
 ├── check_budget        价格加总，比人均/总价上限
-├── check_diet          店的 tags 和"不能吃"求交集
+├── check_preference    店的 tags 和"不能吃"求交集
 ├── check_availability  所有安排是否落在时间窗内
 └── check_activity      方案里有没有覆盖要求的活动
 ```
