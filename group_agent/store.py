@@ -111,6 +111,14 @@ class _MemoryStore:
                 removed += 1
         return removed
 
+    def clear(self, group_id: str) -> int:
+        removed = 0
+        for table in (self._constraints, self._notes):
+            for key in [k for k in table if k[0] == group_id]:
+                del table[key]
+                removed += 1
+        return removed
+
     def member(self, group_id: str, user_key: str) -> str | None:
         return self._members.get((group_id, user_key))
 
@@ -228,6 +236,17 @@ class _SqliteStore:
                 notes = self._conn.execute(
                     "DELETE FROM person_notes WHERE group_id = ? AND instr(value, ?) > 0",
                     (group_id, keyword),
+                ).rowcount
+        return int(constraints or 0) + int(notes or 0)
+
+    def clear(self, group_id: str) -> int:
+        with self._lock:
+            with self._conn:
+                constraints = self._conn.execute(
+                    "DELETE FROM group_constraints WHERE group_id = ?", (group_id,)
+                ).rowcount
+                notes = self._conn.execute(
+                    "DELETE FROM person_notes WHERE group_id = ?", (group_id,)
                 ).rowcount
         return int(constraints or 0) + int(notes or 0)
 
@@ -375,6 +394,14 @@ def forget_memories(group_id: str, keyword: str) -> int:
     if not group or not word:
         return 0
     return _current().forget(group, word)
+
+
+def clear_memories(group_id: str) -> int:
+    """清空本群全部长期记忆（整理前用）。"""
+    group = group_id.strip() if isinstance(group_id, str) else ""
+    if not group:
+        return 0
+    return _current().clear(group)
 
 
 def member_alias(group_id: str, user_key: str) -> str:

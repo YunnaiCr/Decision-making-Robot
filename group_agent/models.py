@@ -184,6 +184,41 @@ class PersonNote(BaseModel):
     saved_at: str = ""
 
 
+class PreferenceDigest(BaseModel):
+    """整理记忆时模型输出的偏好摘要（合并后的）。"""
+    model_config = ConfigDict(extra="forbid")
+
+    who: list[str] = Field(default_factory=list)
+    want: list[str] = Field(default_factory=list)
+    avoid: list[str] = Field(default_factory=list)
+    severity: Severity = "soft"
+    context: str = ""
+    evidence: str = ""
+
+    @model_validator(mode="after")
+    def _need_one_side(self):
+        if not self.want and not self.avoid:
+            raise ValueError("preference 至少要给 want 或 avoid")
+        return self
+
+
+class PersonNoteDigest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    who: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+    context: str = ""
+    evidence: str = ""
+
+
+class MemoryDigest(BaseModel):
+    """整理长期记忆时模型输出的合并结果。"""
+    model_config = ConfigDict(extra="forbid")
+
+    preferences: list[PreferenceDigest] = Field(default_factory=list)
+    person_notes: list[PersonNoteDigest] = Field(default_factory=list)
+
+
 class GroupState(BaseModel):
     """主循环共享的状态：约束、查到的候选、查到的其他事实、被打回的原因、还没搞清的事。"""
     goal: str = ""

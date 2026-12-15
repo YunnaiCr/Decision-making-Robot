@@ -22,13 +22,16 @@ from .models import (
     FinalDraft,
     FinalPlan,
     GroupState,
+    MemoryDigest,
     MessageOut,
     PersonNote,
     PlannerDecision,
+    Preference,
     StateDelta,
     VerificationResult,
 )
 from .prompts import express as express_prompt
+from .prompts import memory as memory_prompt
 from .prompts import planning, understanding
 from .tools import (
     ToolContext,
@@ -517,6 +520,52 @@ def remember_long_term_constraints(state: GroupState) -> None:
             state.constraints[index] = c
         raw = json.dumps(c.model_dump(exclude={"id"}, exclude_none=True), ensure_ascii=False)
         store.remember_constraint(state.group_id, constraint_key(c), raw)
+
+
+def consolidate_memories(group_id: str) -> str:
+    """把本群长期偏好和人物事实交给模型合并；失败时保持原样。"""
+    if not group_id:
+        return "需要群号才能整理长期记忆。"
+    preferences = []
+    for raw in store.remembered_constraints(group_id):
+        try:
+            c = _CONSTRAINT_ADAPTER.validate_python(json.loads(raw))
+        except (ValueError, ValidationError):
+            continue
+        if c.kind == "preference":
+            preferences.append(c.model_dump(exclude={"id", "saved_at"}, exclude_none=True))
+    notes = []
+    for raw in store.remembered_person_notes(group_id):
+        try:
+            note = _NOTE_ADAPTER.validate_python(json.loads(raw))
+        except (ValueError, ValidationError):
+            continue
+        notes.append(note.model_dump(exclude={"saved_at"}, exclude_none=True))
+    if not preferences and not notes:
+        return "本群没有需要整理的长期记忆。"
+    user = memory_prompt.RULES + "\n\n" + json.dumps(
+        {"preferences": preferences, "person_notes": notes}, ensure_ascii=False, indent=2)
+    try:
+        result = llm.complete_json(system=memory_prompt.SYSTEM, user=user,
+                                   schema=MemoryDigest.model_json_schema())
+        digest = MemoryDigest.model_validate(result.data)
+    except (llm.LLMError, ValidationError):
+        return "整理失败：组织记忆的模型输出不可用，原记录保留。"
+    store.clear_memories(group_id)
+    now = _now_text()
+    for p in digest.preferences:
+        pref = Preference(
+            who=list(p.who), want=list(p.want), avoid=list(p.avoid), severity=p.severity,
+            context=p.context, evidence=p.evidence, scope="long_term", saved_at=now,
+        )
+        store.remember_constraint(group_id, constraint_key(pref),
+                                  json.dumps(pref.model_dump(exclude={"id"}, exclude_none=True), ensure_ascii=False))
+    for n in digest.person_notes:
+        note = PersonNote(who=n.who, text=n.text, context=n.context,
+                          evidence=n.evidence or n.text, saved_at=now)
+        store.remember_person_note(group_id, note_key(note), note.model_dump_json(exclude_none=True))
+    return (f"已整理长期记忆：偏好 {len(digest.preferences)} 条、人物事实 {len(digest.person_notes)} 条"
+            f"（原来 {len(preferences)} 条偏好、{len(notes)} 条事实）。")
 
 
 def note_key(note: PersonNote) -> str:

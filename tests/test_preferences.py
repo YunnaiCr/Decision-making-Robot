@@ -139,3 +139,27 @@ def test_long_term_entries_get_a_timestamp_and_notes_show_it():
     assert "记于" in seen["state_text"]
     saved = store.remembered_constraints("20002")[0]
     assert '"saved_at"' in saved and '"saved_at": ""' not in saved
+
+
+def test_consolidate_memories_merges_and_rewrites(monkeypatch):
+    old = Preference(severity="soft", who=["成员1"], evidence="喜欢安静", want=["安静"],
+                     context="餐厅", scope="long_term")
+    store.remember_constraint("20002", orchestrator.constraint_key(old),
+                              old.model_dump_json(exclude={"id"}, exclude_none=True))
+    store.remember_person_note("20002", "n1",
+                               PersonNote(who="成员1", text="耳朵不太好", evidence="我耳朵不太好").model_dump_json(exclude_none=True))
+    store.remember_constraint("20003", "keep", '{"kind": "preference", "text": "别的群"}')
+
+    def fake_complete(**kwargs):
+        return llm.LLMResult(data={
+            "preferences": [{"who": ["成员1"], "want": ["安静"], "avoid": [],
+                             "severity": "soft", "context": "餐厅", "evidence": "餐厅安静点"}],
+            "person_notes": [{"who": "成员1", "text": "耳朵不太好", "evidence": "我耳朵不太好"}],
+        }, tokens=1, ms=1)
+
+    monkeypatch.setattr(llm, "complete_json", fake_complete)
+    message = orchestrator.consolidate_memories("20002")
+    assert "已整理" in message
+    assert len(store.remembered_constraints("20002")) == 1
+    assert len(store.remembered_person_notes("20002")) == 1
+    assert store.remembered_constraints("20003") != []

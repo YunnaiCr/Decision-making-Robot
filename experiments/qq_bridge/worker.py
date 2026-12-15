@@ -29,6 +29,8 @@ AREA_RULES = """
 
 def compute(payload: dict, mode: str) -> dict:
     if mode == "mock":
+        if payload.get("task") == "organize":
+            return {"status": "ok", "message": "mock 模式不调用模型，未整理记忆。", "questions": []}
         count = len(payload.get("chat", {}).get("messages", []))
         return {"status": "ok", "message": f"[连通测试] 已收到{count}条需求，QQ→独立进程→QQ链路可用。当前不调用模型、不生成地点方案。", "questions": []}
 
@@ -56,6 +58,8 @@ def compute(payload: dict, mode: str) -> dict:
     if not isinstance(group_id, str) or (group_id and not group_id.isdigit()):
         raise ValueError("群号格式错误")
     group_id = group_id.strip()
+    if payload.get("task") == "organize":
+        return {"status": "ok", "message": orchestrator.consolidate_memories(group_id), "questions": []}
     area_context = ("\n群预设配置（不是聊天记录）：\n"
                     + privacy.redact(json.dumps({"default_search_area": area}, ensure_ascii=False))
                     + "\n" + AREA_RULES) if area else ""

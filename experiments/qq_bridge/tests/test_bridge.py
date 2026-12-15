@@ -646,3 +646,12 @@ async def test_forget_command_removes_long_term_memories():
     await chat.post("忘掉 耳朵", mentioned=True)
     assert store.remembered_constraints("20002") == []
     assert "忘掉" in chat.send.await_args.args[1]
+
+
+@async_test
+async def test_organize_command_tasks_the_worker():
+    chat = GroupChat()
+    await chat.post("整理", mentioned=True)
+    payload = chat.worker.await_args.args[0]
+    assert payload["task"] == "organize" and payload["group_id"] == "20002"
+    assert chat.send.await_args.args[1] == "方案"
