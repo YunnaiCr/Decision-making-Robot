@@ -60,3 +60,13 @@ def test_remembered_constraints_persist_in_sqlite(tmp_path):
     store.reset()
     store.configure(db)
     assert store.remembered_constraints("20002") == ['{"kind": "preference"}']
+
+
+def test_forget_memories_matches_keyword_and_group():
+    store.remember_constraint("20002", "k1", '{"text": "耳朵"}')
+    store.remember_person_note("20002", "n1", '{"text": "耳朵不好"}')
+    store.remember_constraint("20003", "k2", '{"text": "耳朵"}')
+    assert store.forget_memories("20002", "耳朵") == 2
+    assert store.remembered_constraints("20002") == []
+    assert store.remembered_person_notes("20002") == []
+    assert store.remembered_constraints("20003") != []

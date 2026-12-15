@@ -185,3 +185,8 @@ QQ_BRIDGE_TLS_KEY=/etc/ssl/bot/key.pem
 `scope="long_term"` 的 `preference` 约束按群隔离存在 `group_constraints` 表里，
 下次运行会加载进同一份本轮约束；`want` 只作参考，不参与校验。
 关于成员的事实/特征存在 `person_notes` 表（同样按群），只作参考。`@我 清空` 只清聊天记录，不动长期数据。
+
+
+长期记忆可以用 `@我 忘掉 <关键词>` 手动删掉（命中本群 `group_constraints` / `person_notes` 里的记录）。
+识别证据必须能在本轮聊天原话里找到，`who` 必须在本轮参与者里；不满足会要求理解层重试一次。
+记下的长期条目带 `saved_at`，在状态里展示，供规划层判断新旧。

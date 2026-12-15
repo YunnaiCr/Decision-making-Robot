@@ -1,6 +1,8 @@
 """preference 约束：avoid 校验、want 只参考；长期项按群记住，下次带进同一份 constraints。"""
 
-from group_agent import orchestrator, store, verifier
+import pytest
+
+from group_agent import llm, orchestrator, store, verifier
 from group_agent.models import (
     Budget, Candidate, ChatLog, FinalDraft, GroupState, Message, PersonNote,
     PlannerDecision, Preference, Slot,
@@ -108,3 +110,32 @@ def test_person_notes_are_remembered_and_loaded_per_group():
     orchestrator.run(_chat(), understand_fn=lambda _: GroupState(participants=["成员1"]),
                      plan_fn=capture, group_id="20002")
     assert seen["notes"] == ["耳朵不太好，怕吵"]
+
+
+def test_extract_rejects_evidence_not_in_chat(monkeypatch):
+    bad = {"participants": ["成员1"], "add_constraints": [
+        {"kind": "preference", "severity": "hard", "who": ["成员1"],
+         "evidence": "编的原话", "avoid": ["peanut"]}]}
+    monkeypatch.setattr(llm, "complete_json",
+                        lambda **kwargs: llm.LLMResult(data=bad, tokens=0, ms=0))
+    with pytest.raises(RuntimeError):
+        orchestrator.extract(ChatLog(chat_id="c", messages=[
+            Message(i=1, who="成员1", min=1, text="我不吃花生")]))
+
+
+def test_long_term_entries_get_a_timestamp_and_notes_show_it():
+    state = GroupState(participants=["成员1"], constraints=[
+        Preference(severity="hard", who=["成员1"], evidence="我不吃花生", avoid=["peanut"],
+                   scope="long_term")],
+        person_notes=[PersonNote(who="成员1", text="耳朵不太好", evidence="我耳朵不太好")])
+    seen = {}
+
+    def capture(s):
+        seen["state_text"] = orchestrator.format_state(s)
+        return _ask(s)
+
+    orchestrator.run(_chat(), understand_fn=lambda _: state, plan_fn=capture, group_id="20002")
+    assert '"saved_at": "' in seen["state_text"]
+    assert "记于" in seen["state_text"]
+    saved = store.remembered_constraints("20002")[0]
+    assert '"saved_at"' in saved and '"saved_at": ""' not in saved

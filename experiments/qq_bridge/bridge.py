@@ -26,11 +26,12 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 LOG = logging.getLogger("qq_bridge")
 COMMANDS = {"start": "开始", "add": "补充", "run": "生成", "reset": "清空",
-            "stop": "结束", "status": "状态", "help": "帮助"}
+            "stop": "结束", "status": "状态", "help": "帮助", "forget": "忘掉"}
 MAX_TEXT = 2000
 HELP = ("大家正常聊天即可，@我 生成 会参考最近暂存的聊天。\n"
         "@我 开始：从这里开始新的讨论\n@我 清空：清除记录，重新收集\n"
         "@我 结束：清除并暂停记录\n@我 状态：查看记录范围\n"
+        "@我 忘掉 关键词：删除相关的长期偏好/人物记忆\n"
         "只暂存启动后收到的文字，不读取群历史；原 /plan 指令仍可使用。")
 
 
@@ -350,6 +351,12 @@ class Router:
             self.paused.discard(key)
         elif command == "帮助":
             return await reply(HELP)
+        elif command == "忘掉":
+            keyword = text.strip()
+            if not keyword:
+                return await reply("用法：@我 忘掉 <关键词或成员名>")
+            removed = store.forget_memories(event.group, keyword)
+            return await reply(f"已忘掉 {removed} 条相关长期记忆。" if removed else "没有找到匹配的长期记忆。")
         elif key in self.paused:
             if command:
                 await reply("记录已暂停，请先 @我 开始，然后正常讨论。")

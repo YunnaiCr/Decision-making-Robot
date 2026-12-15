@@ -5,6 +5,7 @@
 - 被打回的理由必须回灌给规划层，否则会重复同一方案。
 """
 
+from datetime import datetime
 import json
 from typing import Any, Callable
 
@@ -41,6 +42,10 @@ from .verifier import PRICE_KEY, verify
 
 _CONSTRAINT_ADAPTER = TypeAdapter(Constraint)
 _NOTE_ADAPTER = TypeAdapter(PersonNote)
+
+
+def _now_text() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M")
 
 # 超过这么多步还没给出方案，就放弃。
 MAX_STEPS = 12
@@ -89,7 +94,7 @@ def format_state(state: GroupState) -> str:
     lines.append("约束：")
     if state.constraints:
         for c in state.constraints:
-            data = c.model_dump(exclude_none=True)
+            data = c.model_dump(exclude_none=True, exclude_defaults=True)
             lines.append("  - " + json.dumps(data, ensure_ascii=False))
     else:
         lines.append("  （无）")
@@ -98,7 +103,8 @@ def format_state(state: GroupState) -> str:
         lines.append("关于成员的事实/长期记忆（只是参考，不是本轮要求或已核实事实）：")
         for note in state.person_notes:
             context = f"（场合：{note.context}）" if note.context else ""
-            lines.append(f"  - {note.who}：{note.text}{context}")
+            when = f"（记于 {note.saved_at}）" if note.saved_at else ""
+            lines.append(f"  - {note.who}：{note.text}{context}{when}")
 
     lines.append("已经查到的候选：")
     if state.found:
@@ -144,6 +150,24 @@ def format_state(state: GroupState) -> str:
     return privacy.redact(chr(10).join(lines))
 
 
+def _source_problem(delta: StateDelta, chat: ChatLog) -> str:
+    """约束和人物记忆的 evidence 必须是本轮聊天原话；who 必须是参与者。"""
+    texts = [message.text for message in chat.messages]
+    participants = set(delta.participants)
+    for c in delta.add_constraints:
+        if not c.evidence or not any(c.evidence in text for text in texts):
+            return f"约束 evidence 不是聊天原话：{c.evidence[:40]}"
+        extra = set(c.who) - participants
+        if extra:
+            return f"约束 who 不在参与者里：{sorted(extra)}"
+    for note in delta.person_notes:
+        if not any(note.evidence in text for text in texts):
+            return f"person_notes evidence 不是聊天原话：{note.evidence[:40]}"
+        if note.who not in participants:
+            return f"person_notes who 不在参与者里：{note.who}"
+    return ""
+
+
 def extract(chat: ChatLog, *, context: str = "") -> StateDelta:
     """调模型把聊天记录变成 StateDelta。格式不对重试一次。
 
@@ -156,9 +180,15 @@ def extract(chat: ChatLog, *, context: str = "") -> StateDelta:
     for _ in range(2):
         result = llm.complete_json(system=understanding.SYSTEM, user=user, schema=schema)
         try:
-            return StateDelta.model_validate(result.data)
+            delta = StateDelta.model_validate(result.data)
         except ValidationError as exc:
             last_error = str(exc)
+            continue
+        problem = _source_problem(delta, chat)
+        if problem:
+            last_error = problem
+            continue
+        return delta
 
     raise RuntimeError("理解层输出不合格式：" + last_error[:300])
 
@@ -452,7 +482,7 @@ def to_final(
 
 def constraint_key(c: Constraint) -> str:
     """同一份约束的稳定身份：忽略运行内 id、原话和作用域。"""
-    data = c.model_dump(exclude={"id", "evidence", "scope"}, exclude_none=True)
+    data = c.model_dump(exclude={"id", "evidence", "scope", "saved_at"}, exclude_none=True)
     return json.dumps(data, ensure_ascii=False, sort_keys=True)
 
 
@@ -479,15 +509,18 @@ def remember_long_term_constraints(state: GroupState) -> None:
     """只持久化明确标成长期、且属于 preference 的约束。"""
     if not state.group_id:
         return
-    for c in state.constraints:
+    for index, c in enumerate(state.constraints):
         if c.scope != "long_term" or c.kind != "preference":
             continue
+        if not c.saved_at:
+            c = c.model_copy(update={"saved_at": _now_text()})
+            state.constraints[index] = c
         raw = json.dumps(c.model_dump(exclude={"id"}, exclude_none=True), ensure_ascii=False)
         store.remember_constraint(state.group_id, constraint_key(c), raw)
 
 
 def note_key(note: PersonNote) -> str:
-    data = note.model_dump(exclude={"evidence"}, exclude_none=True)
+    data = note.model_dump(exclude={"evidence", "saved_at"}, exclude_none=True)
     return json.dumps(data, ensure_ascii=False, sort_keys=True)
 
 
@@ -510,7 +543,10 @@ def load_remembered_person_notes(state: GroupState) -> None:
 def remember_person_notes(state: GroupState) -> None:
     if not state.group_id:
         return
-    for note in state.person_notes:
+    for index, note in enumerate(state.person_notes):
+        if not note.saved_at:
+            note = note.model_copy(update={"saved_at": _now_text()})
+            state.person_notes[index] = note
         store.remember_person_note(state.group_id, note_key(note), note.model_dump_json(exclude_none=True))
 
 

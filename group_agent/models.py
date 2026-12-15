@@ -28,6 +28,7 @@ class ConstraintBase(BaseModel):
     evidence: str
     # run = 只在本次方案有效；long_term = 按群记住、下次还生效（目前只有 preference 会持久化）
     scope: Literal["run", "long_term"] = "run"
+    saved_at: str = ""
 
 
 class Budget(ConstraintBase):
@@ -179,7 +180,8 @@ class PersonNote(BaseModel):
     who: str = Field(min_length=1)
     text: str = Field(min_length=1)
     context: str = ""
-    evidence: str = ""
+    evidence: str = Field(min_length=1)
+    saved_at: str = ""
 
 
 class GroupState(BaseModel):

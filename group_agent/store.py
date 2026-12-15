@@ -103,6 +103,14 @@ class _MemoryStore:
     def notes(self, group_id: str) -> list[str]:
         return [value for (group, _), value in sorted(self._notes.items()) if group == group_id]
 
+    def forget(self, group_id: str, keyword: str) -> int:
+        removed = 0
+        for table in (self._constraints, self._notes):
+            for key in [k for k in table if k[0] == group_id and keyword in table[k]]:
+                del table[key]
+                removed += 1
+        return removed
+
     def member(self, group_id: str, user_key: str) -> str | None:
         return self._members.get((group_id, user_key))
 
@@ -209,6 +217,19 @@ class _SqliteStore:
                 "SELECT value FROM person_notes WHERE group_id = ? ORDER BY note_key", (group_id,)
             ).fetchall()
         return [str(row[0]) for row in rows]
+
+    def forget(self, group_id: str, keyword: str) -> int:
+        with self._lock:
+            with self._conn:
+                constraints = self._conn.execute(
+                    "DELETE FROM group_constraints WHERE group_id = ? AND instr(value, ?) > 0",
+                    (group_id, keyword),
+                ).rowcount
+                notes = self._conn.execute(
+                    "DELETE FROM person_notes WHERE group_id = ? AND instr(value, ?) > 0",
+                    (group_id, keyword),
+                ).rowcount
+        return int(constraints or 0) + int(notes or 0)
 
     def member(self, group_id: str, user_key: str) -> str | None:
         with self._lock:
@@ -345,6 +366,15 @@ def remembered_person_notes(group_id: str) -> list[str]:
     if not group:
         return []
     return _current().notes(group)
+
+
+def forget_memories(group_id: str, keyword: str) -> int:
+    """按关键词忘掉本群的长期偏好/人物记忆；返回删了几条。"""
+    group = group_id.strip() if isinstance(group_id, str) else ""
+    word = keyword.strip() if isinstance(keyword, str) else ""
+    if not group or not word:
+        return 0
+    return _current().forget(group, word)
 
 
 def member_alias(group_id: str, user_key: str) -> str:

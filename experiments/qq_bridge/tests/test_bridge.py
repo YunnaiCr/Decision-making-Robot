@@ -635,3 +635,14 @@ async def test_aliases_are_stable_across_sessions_in_the_same_group():
     assert first.aliases["30003"] == "成员1"
     assert second.aliases["30004"] == "成员2"
     assert third.aliases["30004"] == "成员2"
+
+
+@async_test
+async def test_forget_command_removes_long_term_memories():
+    from group_agent import store
+
+    store.remember_constraint("20002", "k", '{"text": "耳朵"}')
+    chat = GroupChat()
+    await chat.post("忘掉 耳朵", mentioned=True)
+    assert store.remembered_constraints("20002") == []
+    assert "忘掉" in chat.send.await_args.args[1]
