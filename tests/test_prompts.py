@@ -9,10 +9,10 @@ import pytest
 from group_agent import llm, orchestrator, tools
 from group_agent.minutes import Minutes, build_facts
 from group_agent.models import (
-    ActionRequest, Candidate, ChatLog, FinalDraft, FinalPlan, GroupState, MessageOut,
-    PlannerDecision, Slot, StateDelta,
+    ActionRequest, Candidate, ChatLog, FinalDraft, FinalPlan, GroupState,
+    PlannerDecision, Slot, StateDelta, Verdict, VerificationResult,
 )
-from group_agent.prompts import express, minutes as minutes_prompt, planning, understanding, vocab
+from group_agent.prompts import express, memory, minutes as minutes_prompt, planning, understanding, vocab
 from group_agent.verifier import PRICE_KEY, verify
 
 
@@ -63,6 +63,13 @@ def test_understanding_examples_have_grounded_constraints(example):
         assert constraint.id == ""
         assert set(constraint.who) <= set(delta.participants)
         assert any(constraint.evidence in message.text for message in chat.messages)
+        if constraint.scope == "long_term":
+            assert constraint.kind == "preference" and constraint.who
+            for who in constraint.who:
+                assert any(m.who == who and constraint.evidence in m.text for m in chat.messages)
+    for note in delta.person_notes:
+        assert note.who in delta.participants
+        assert any(m.who == note.who and note.evidence in m.text for m in chat.messages)
     assert delta.drop_constraints == []  # these examples contain no historical ids
 
 
@@ -128,7 +135,6 @@ def test_current_chat_correction_replaces_old_requirements():
     assert delta.unknowns == []
 
 
-
 def test_person_note_and_context_example_is_grounded():
     example = next(item for item in understanding.EXAMPLES if "人物事实" in item["note"])
     delta = StateDelta.model_validate(example["delta"])
@@ -136,6 +142,47 @@ def test_person_note_and_context_example_is_grounded():
     prefs = [c for c in delta.add_constraints if c.kind == "preference"]
     assert [c.context for c in prefs] == ["音乐会", "餐厅"]
     assert all(c.scope == "long_term" and c.severity == "soft" for c in prefs)
+
+
+@pytest.mark.parametrize("label, expected_run, expected_saved", [
+    ("同一句区分", [("阿青", "hard", [], ["spicy"])], [("阿青", "soft", ["坐窗边"], [])]),
+    ("转述、玩笑", [("阿青", "soft", ["安静"], [])], []),
+    ("拒绝记忆", [("小禾", "soft", ["靠窗"], [])], [("阿青", "hard", [], ["peanut"])]),
+])
+def test_memory_examples_round_trip_through_group_store(monkeypatch, label, expected_run, expected_saved):
+    example = next(item for item in understanding.EXAMPLES if label in item["note"])
+    chat = _chat(example)
+
+    def complete(system, user, schema):
+        assert system == understanding.SYSTEM
+        assert user.startswith(understanding.RULES) and user.endswith(orchestrator.format_chat(chat))
+        return llm.LLMResult(data=copy.deepcopy(example["delta"]), tokens=0, ms=0)
+
+    monkeypatch.setattr(llm, "complete_json", complete)
+    state = orchestrator.understand(chat)
+    state.group_id = chat.chat_id
+    assert not state.person_notes
+    assert all(c.kind == "preference" for c in state.constraints)
+    assert [(c.who[0], c.severity, c.want, c.avoid) for c in state.constraints
+            if c.scope == "run"] == expected_run
+    orchestrator.remember_long_term_constraints(state)
+    later = GroupState(group_id=state.group_id, participants=state.participants)
+    orchestrator.load_remembered_constraints(later)
+    assert [(c.who[0], c.severity, c.want, c.avoid) for c in later.constraints] == expected_saved
+    if any("peanut" in c.avoid for c in later.constraints):
+        assert any("花生" in item and "核实" in item for item in state.unknowns)
+
+
+@pytest.mark.parametrize("module", [understanding, planning, express, memory], ids=lambda m: m.__name__)
+def test_counter_examples_reach_the_prompt(module):
+    rules = planning.build_rules("") if module is planning else module.RULES
+    assert module.COUNTER_EXAMPLES
+    for pair in module.COUNTER_EXAMPLES:
+        assert set(pair) == {"input", "wrong", "why", "correct"}
+        assert all(value and json.dumps(value, ensure_ascii=False) in rules for value in pair.values())
+        assert pair["wrong"] != pair["correct"]
+
+
 def test_allergy_label_preserves_the_food_not_a_similar_food():
     delta = StateDelta.model_validate(understanding.EXAMPLES[0]["delta"])
     preference = next(constraint for constraint in delta.add_constraints
@@ -421,17 +468,26 @@ def test_minutes_does_not_turn_plan_into_booking_commitment():
 
 
 @pytest.mark.parametrize("example", express.EXAMPLES)
-def test_expression_examples_match_runtime_facts_and_pass_existing_lint(example):
+def test_expression_examples_match_runtime_facts_and_pass_existing_lint(example, monkeypatch):
     facts = example["facts"]
     draft = FinalDraft(participants=facts["participants"], slots=[
         Slot(start_min=int(slot["start"][:2]) * 60 + int(slot["start"][3:]),
              end_min=int(slot["end"][:2]) * 60 + int(slot["end"][3:]), activity=slot["activity"],
              place_name=slot["place"], attrs={PRICE_KEY: slot["cost_per_person"]})
         for slot in facts["slots"]])
-    generated = orchestrator.plan_facts(GroupState(date=facts["date"]), draft)
-    assert {**generated, "unverified": facts["unverified"]} == facts
-    MessageOut(message=example["message"])
+    state = GroupState(date=facts["date"], participants=draft.participants, unknowns=facts["open_questions"])
+    result = VerificationResult(passed=True, undecided=[
+        Verdict(constraint_id=f"c{i}", ok=None, detail=detail)
+        for i, detail in enumerate(facts["unverified"], 1)])
+
+    def complete(system, user, schema):
+        assert system == express.SYSTEM and user.startswith(express.RULES)
+        assert json.loads(user.removeprefix(express.RULES)) == facts
+        return llm.LLMResult(data={"message": example["message"]}, tokens=0, ms=0)
+
+    monkeypatch.setattr(llm, "complete_json", complete)
     assert express.lint_message(facts, example["message"]) == []
+    assert orchestrator.express(state, draft, result) == example["message"]
     if facts["date"] is None:
         assert "日期还没定" in example["message"]
     for detail in facts["unverified"]:
@@ -442,16 +498,24 @@ def test_expression_examples_match_runtime_facts_and_pass_existing_lint(example)
             assert detail in example["message"]
 
 
+def test_accessibility_example_keeps_the_need_private_reason_out_of_the_reply():
+    example = next(e for e in express.EXAMPLES if any("电梯" in q for q in e["facts"]["open_questions"]))
+    message = example["message"]
+    assert "电梯" in message and "问" in message
+    assert "成员2" not in message and "腿疼" not in message
+    assert "青禾陶艺（南门店）" in message
+
+
 def test_unknown_allergen_reaches_final_message_without_changing_core(monkeypatch):
     example = _scenario("peanut_advice")
     state = GroupState.model_validate(example["state"])
-    expected = express.EXAMPLES[-1]
+    expected = next(e for e in express.EXAMPLES if any("peanut" in d for d in e["facts"]["unverified"]))
     seen = []
 
     def complete(system, user, schema):
         seen.append(user)
         assert system == express.SYSTEM
-        assert "没有任何候选标注 peanut，没法判定" in user
+        assert json.loads(user.removeprefix(express.RULES)) == expected["facts"]
         assert "可以给与需求相关的建议" in system
         return llm.LLMResult(data={"message": expected["message"]}, tokens=0, ms=0)
 
@@ -462,7 +526,8 @@ def test_unknown_allergen_reaches_final_message_without_changing_core(monkeypatc
     )
     assert result.status == "ok"  # existing status means no known violation, not confirmed safety
     assert result.message == expected["message"]
-    assert "待确认" in result.message and "未核实" in result.message and "建议" in result.message
+    assert all(word in result.message for word in ("可能", "未核实", "建议", "配料", "交叉接触"))
+    assert "小雨" not in result.message and "peanut" not in result.message
     assert "已确认安全" not in result.message and "放心吃" not in result.message
     assert result.total_cost == 88
     assert len(seen) == 1
