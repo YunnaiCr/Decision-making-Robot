@@ -149,6 +149,7 @@ def test_allergy_label_preserves_the_food_not_a_similar_food():
 def test_planning_examples_follow_runtime_schema(example):
     state = GroupState.model_validate(example["state"])
     decision = PlannerDecision.model_validate(example["decision"])
+    assert (decision.answer is not None) == (decision.kind == "answer")
     if decision.kind == "act":
         assert decision.draft is None and decision.questions == []
         assert decision.action.why
@@ -156,15 +157,108 @@ def test_planning_examples_follow_runtime_schema(example):
         assert decision.action is None and decision.questions == []
         assert decision.draft.participants == state.participants
         assert decision.draft.date == state.date
+    elif decision.kind == "answer":
+        assert decision.action is None and decision.draft is None and decision.questions == []
+        assert 1 <= len(decision.answer.citations) <= 3
+        assert len(decision.answer.text) <= 300
+        assert orchestrator.answer_problem(state, decision.answer) == ""
     else:
         assert decision.action is None and decision.draft is None
     assert decision.reason
 
 
-def test_examples_cover_four_exits():
-    assert {example["decision"]["kind"] for example in planning.EXAMPLES} == {
-        "act", "final", "ask", "give_up"
-    }
+def _rendered_decisions(rules):
+    return [json.loads(line) for line in re.findall(r"^决定：\n(.+)$", rules, re.MULTILINE)]
+
+
+def test_location_clues_preserve_scope_without_predicted_lookup_results():
+    example = next(e for e in understanding.EXAMPLES if "补齐出发地" in e["note"])
+    delta = StateDelta.model_validate(example["delta"])
+    location, limit = delta.unknowns
+    assert "青禾学院东门" in location and "未确认" not in location and "坐标" not in location
+    assert "到第一站步行最多20分钟或骑车最多10分钟" in limit and "硬要求" in limit
+    assert not delta.add_constraints and not delta.person_notes
+    unclear = next(e for e in understanding.EXAMPLES if "地标缺少参照" in e["note"])
+    question, access = StateDelta.model_validate(unclear["delta"]).unknowns
+    assert "哪个地点" in question and "电梯" in access and "硬要求" in access
+
+
+def test_answer_and_minutes_counter_examples_reach_the_prompt():
+    for pairs, rules in [
+        (planning.ANSWER_COUNTER_EXAMPLES, planning.build_rules(tools.describe_tools())),
+        (minutes_prompt.COUNTER_EXAMPLES, minutes_prompt.RULES),
+    ]:
+        assert pairs
+        for pair in pairs:
+            assert set(pair) == {"input", "wrong", "why", "correct"}
+            assert all(value and json.dumps(value, ensure_ascii=False) in rules for value in pair.values())
+            assert pair["wrong"] != pair["correct"]
+
+
+def test_full_menu_renders_all_examples_and_five_exits():
+    menu = tools.describe_tools()
+    rules = planning.build_rules(menu)
+    assert rules.count(menu) == 1
+    decisions = _rendered_decisions(rules)
+    assert decisions == [example["decision"] for example in planning.EXAMPLES]
+    assert {d["kind"] for d in decisions} == {"act", "final", "ask", "give_up", "answer"}
+
+
+def test_candidate_only_menu_excludes_route_evidence_and_local_examples():
+    from experiments.qq_bridge.worker import ALLOWED as available
+
+    rules = planning.build_rules(tools.describe_tools(only=available))
+    assert "禁止 answer" in rules
+    assert all(name not in rules for name in ("research", "fetch_page", "catalog", "search_options",
+                                               "check_plan", "route", "find_place", "p001", "p004"))
+    assert all(pair["input"] not in rules for pair in planning.ANSWER_COUNTER_EXAMPLES)
+    decisions = _rendered_decisions(rules)
+    assert {d["kind"] for d in decisions} == {"act", "final", "ask", "give_up"}
+    assert _scenario("remote")["decision"] in decisions
+    for decision in decisions:
+        if decision["kind"] == "act":
+            assert decision["action"]["tool"] in available
+        if decision["kind"] == "final":
+            slot, = decision["draft"]["slots"]
+            assert slot["place_id"].startswith("amap-")
+
+
+@pytest.mark.parametrize("tool, case", [("research", "answer_research"), ("fetch_page", "answer_page")])
+def test_either_web_tool_alone_teaches_only_its_own_evidence(tool, case):
+    # fetch_page 的工具说明也提到 research，但不代表可以调用它。
+    rules = planning.build_rules(tools.describe_tools(only={tool}))
+    decisions = _rendered_decisions(rules)
+    assert [d for d in decisions if d["kind"] == "answer"] == [_scenario(case)["decision"]]
+    assert all(d["action"]["tool"] == tool for d in decisions if d["kind"] == "act")
+    assert ("先 act 调 research" in rules) == (tool == "research")
+    assert ("fetch_page 只核对" in rules) == (tool == "fetch_page")
+    assert "find_place" not in rules
+
+
+@pytest.mark.parametrize("menu", ["", "没有签名，只提到 research(question) 和 weather(city)"])
+def test_no_recognized_signatures_does_not_enable_actions_or_answers(menu):
+    rules = planning.build_rules(menu)
+    assert "禁止 act" in rules and "禁止 answer" in rules
+    assert {d["kind"] for d in _rendered_decisions(rules)} == {"ask", "give_up"}
+
+
+def test_new_tool_needs_no_prompt_registration_or_substring_matching():
+    menu = "   - research_notes(weather=None) -> dict：读取笔记，不调用 research(question)"
+    rules = planning.build_rules(menu + "\n补充文字：fetch_page(url) -> dict")
+    assert menu in rules and "补充文字" not in rules and "禁止 act" not in rules
+    assert "禁止 answer" in rules
+    assert not any(d["kind"] in {"act", "answer"} for d in _rendered_decisions(rules))
+
+
+def test_partial_menu_filters_missing_evidence_and_failure_dependencies():
+    rules = planning.build_rules(tools.describe_tools(only={"search_remote", "distance", "estimate_cost"}))
+    assert _scenario("remote_cost")["note"] in rules
+    assert _scenario("route_fallback")["note"] not in rules
+    assert "route" not in rules and "check_plan" not in rules
+    assert "weather" not in rules and "catalog" not in rules
+    local = planning.build_rules(tools.describe_tools(only={"search_options", "estimate_cost"}))
+    assert _scenario("cost")["note"] not in local  # 还缺示例中的两地路程事实
+    assert _scenario("remote_cost")["note"] not in local
 
 
 @pytest.mark.parametrize("example", [example for example in planning.EXAMPLES
@@ -178,6 +272,7 @@ def test_example_tool_requests_run_offline(example, monkeypatch, offline_routes)
         Candidate(place_id="amap-synthetic", name="虚构陶艺地点", category="pottery_studio",
                   attrs={"source": "amap"})])
     monkeypatch.setattr(tools.sources, "amap_weather", lambda city, date=None: {"city": city, "weather": "晴"})
+    monkeypatch.setattr(tools.research_api, "ask", lambda question, limit: {"answer": "离线示例", "citations": []})
     state = GroupState.model_validate(example["state"])
     _register_remote_candidates(state)
     action = ActionRequest.model_validate(example["decision"]["action"])
@@ -187,7 +282,7 @@ def test_example_tool_requests_run_offline(example, monkeypatch, offline_routes)
 
 
 @pytest.mark.parametrize("example", planning.EXAMPLES, ids=lambda example: example["case"])
-def test_planning_example_data_matches_available_tool_evidence(example):
+def test_planning_example_data_matches_available_tool_evidence(example, monkeypatch, offline_routes):
     state = GroupState.model_validate(example["state"])
     _register_remote_candidates(state)
     actual_options = tools.places_by_id()
@@ -196,9 +291,89 @@ def test_planning_example_data_matches_available_tool_evidence(example):
             assert option == actual_options[option.place_id]
     for key, expected in state.facts.items():
         tool, arguments = key.split(" ", 1)
-        observation = tools.dispatch(ActionRequest(tool=tool, arguments=json.loads(arguments)))
+        # 外部来源用示例报文回放，真实工具分发和主循环的事实键必须与示例相符。
+        action = ActionRequest(tool=tool, arguments=json.loads(arguments))
+        if tool == "research":
+            assert action.arguments["question"] == state.goal
+            monkeypatch.setattr(tools.research_api, "ask", lambda question, limit: expected)
+        elif tool == "fetch_page":
+            assert action.arguments["url"] == expected["requested_url"]
+            monkeypatch.setattr(tools.webpage, "fetch", lambda url: expected)
+        observation = tools.dispatch(action, tools.ToolContext(state))
         assert observation.ok, observation.error
-        assert observation.data == expected
+        replay = GroupState()
+        orchestrator.remember(replay, action, observation.data)
+        assert replay.facts == {key: expected}
+
+
+def test_anchor_examples_require_both_location_and_route_tools():
+    available = {"search_remote", "locate", "route"}
+    for missing in (None, "locate", "route"):
+        rules = planning.build_rules(tools.describe_tools(only=available - {missing}))
+        for case in ("anchor_ready", "route_ready"):
+            assert (_scenario(case)["note"] in rules) == (missing is None)
+
+
+def test_route_replay_distinguishes_planner_evidence_from_writer_input(monkeypatch, offline_routes):
+    # Characterize the current handoff. The caller deliberately supplies no QQ-specific note.
+    start, end = _scenario("anchor_ready"), _scenario("route_ready")
+    state = GroupState.model_validate(copy.deepcopy(start["state"]))
+    original = list(state.unknowns)
+    prompts = []
+
+    def understand(_):
+        _register_remote_candidates(state)
+        return state
+
+    def complete(system, user, schema):
+        if system == planning.SYSTEM:
+            prompts.append(user)
+            assert orchestrator.format_state(state) in user
+            step = (start, end)[len(prompts) - 1]
+            assert state.facts == step["state"]["facts"]
+            data = step["decision"]
+        else:
+            assert system == express.SYSTEM
+            facts = json.loads(user.removeprefix(express.RULES))
+            assert facts["open_questions"] == original
+            assert "anchors" not in facts and "facts" not in facts
+            data = {"message": "日期还没定，可以先考虑下午去虚构陶艺工坊，人均80元。"}
+        return llm.LLMResult(data=copy.deepcopy(data), tokens=0, ms=0)
+
+    monkeypatch.setattr(llm, "complete_json", complete)
+    result = orchestrator.run(ChatLog(chat_id="synthetic-route"), understand_fn=understand)
+    assert result.status == "ok" and len(prompts) == 2
+    assert state.unknowns == original and "坐标未确认" in original[0]
+    assert len(offline_routes) == 1 and offline_routes[0]["mode"] == "walking"
+    fact, = state.facts.values()
+    assert fact["from"] == "a1" and fact["to"] == result.slots[0].place_id
+    assert fact["minutes"] == 15 and fact["mode"] == "walking"
+
+
+@pytest.mark.parametrize("case, status", [("answer_research", "answered"), ("ask_no_citations", "needs_input")])
+def test_research_examples_follow_the_real_answer_guard(monkeypatch, case, status):
+    start = _scenario("research")
+    end = _scenario(case)
+    state = GroupState.model_validate(start["state"])
+    fact, = end["state"]["facts"].values()
+    monkeypatch.setattr(tools.research_api, "ask", lambda question, limit: fact)
+    steps = iter([start, end])
+
+    def plan(current):
+        step = next(steps)
+        assert current.facts == step["state"]["facts"]
+        return PlannerDecision.model_validate(step["decision"])
+
+    result = orchestrator.run(ChatLog(chat_id="synthetic"), understand_fn=lambda _: state, plan_fn=plan)
+    assert result.status == status and not state.answer_failures
+    answer = PlannerDecision.model_validate(_scenario("answer_research")["decision"]).answer
+    if status == "answered":
+        assert result.citations == fact["citations"] and result.message == answer.text
+        invented = answer.model_copy(update={"citations": ["https://example.org/invented"]})
+        assert orchestrator.answer_problem(state, invented)
+    else:
+        assert result.questions == end["decision"]["questions"]
+        assert orchestrator.answer_problem(state, answer)
 
 
 @pytest.mark.parametrize("case", ["remote_filter", "remote_cost"])
@@ -411,6 +586,26 @@ def test_minutes_examples_match_runtime_input_shape_and_task_evidence(example):
     assert all(question.endswith("？") for question in minutes.open_questions)
 
 
+@pytest.mark.parametrize("example", express.ROUTE_EXAMPLES)
+def test_route_replies_match_runtime_input(monkeypatch, example):
+    from group_agent.models import VerificationResult
+
+    facts = example["facts"]
+    state = GroupState(date=facts["date"], unknowns=facts["open_questions"])
+    slot, = facts["slots"]
+    draft = FinalDraft(participants=facts["participants"], slots=[
+        Slot(start_min=15 * 60, end_min=17 * 60, activity=slot["activity"], place_name=slot["place"],
+             attrs={PRICE_KEY: slot["cost_per_person"]})])
+
+    def reply(system, user, schema):
+        assert json.loads(user.removeprefix(express.RULES)) == facts
+        assert example["message"] in express.RULES
+        return llm.LLMResult(data={"message": example["message"]}, tokens=0, ms=0)
+
+    monkeypatch.setattr(llm, "complete_json", reply)
+    assert orchestrator.express(state, draft, VerificationResult(passed=True)) == example["message"]
+
+
 def test_minutes_does_not_turn_plan_into_booking_commitment():
     minutes = Minutes.model_validate(minutes_prompt.EXAMPLES[0]["minutes"])
     assert minutes.todos[0].who == "小王"
@@ -418,6 +613,16 @@ def test_minutes_does_not_turn_plan_into_booking_commitment():
     assert all(todo.who != "小明" for todo in minutes.todos)
     pending = Minutes.model_validate(minutes_prompt.EXAMPLES[1]["minutes"])
     assert pending.decisions == [] and pending.todos == [] and pending.open_questions
+
+
+def test_route_note_does_not_hide_other_needs_or_turn_a_limit_into_an_estimate():
+    routed, pending = express.ROUTE_EXAMPLES
+    assert "电梯" in routed["message"] and "坐标" not in routed["message"]
+    assert "20 分钟内" in pending["message"] and "能不能" in pending["message"]
+    entry = next(e for e in minutes_prompt.EXAMPLES if "路线有估算" in e["note"])
+    minutes = Minutes.model_validate(entry["minutes"])
+    assert not minutes.todos and any("电梯" in q for q in minutes.open_questions)
+    assert all("坐标" not in q for q in minutes.open_questions)
 
 
 @pytest.mark.parametrize("example", express.EXAMPLES)
