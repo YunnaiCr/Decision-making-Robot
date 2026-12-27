@@ -12,7 +12,9 @@ RULES = """
 3. decisions 只记录聊天已确认的事项。方案 status=ok 代表程序产出了建议，不代表群里已经接受、
    预约成功或付款。需要记录方案时，明确写「建议安排」，不能冒充聊天已拍板的决定。
 4. status=needs_input / infeasible 时，不把方案建议当成已定安排；具体缺口写进 open_questions。
-   open_questions 用问句，包含影响安排的 unknowns，不遗漏属性硬要求或未核实的成分。
+   open_questions 用问句。把 unknowns 与聊天后续确认和当前方案逐项对照，只问仍影响安排的缺口。
+   已给的地点和明确要求不自动变成疑问。已有对应路线估算时不再追问坐标，不能把估算当用户承诺。
+   不因有了路线或 status=ok 就遗漏未核实的属性硬要求或成分。
    status=answered 时，plan 只是一段回答，不是已定安排；不要把回答里的建议写成决定或待办。
 5. todos 只写有明确行动依据的任务。地点出现在方案里，不等于有人承诺订场地。
    原话明确认领才写对应 who；任务明确但负责人没定时 who 留空字符串，不擅自指定发起人或大家。
@@ -59,10 +61,25 @@ EXAMPLES: list[dict[str, Any]] = [
         "minutes": {"participants": ["小禾"], "decisions": [],
                     "open_questions": ["在哪个城市找影院？"], "todos": []},
     },
+    {
+        "note": "出发地已经明确，路线有估算，仍需核实设施",
+        "facts": {
+            "chat": [{"i": 1, "who": "小禾", "text": "从青禾学院东门出发，店里必须有电梯"}],
+            "plan": {"status": "ok", "date": None, "participants": ["小禾"],
+                     "slots": [{"activity": "pottery", "place": "虚构陶艺工坊", "start": "15:00",
+                                "end": "17:00", "cost_per_person": 80}],
+                     "total_cost": 80, "message": "暂定下午去陶艺工坊，从青禾学院东门预计步行15分钟。"},
+            "constraints": [], "unknowns": ["青禾学院东门坐标未确认", "店里必须有电梯"],
+        },
+        "minutes": {"participants": ["小禾"], "decisions": ["从青禾学院东门出发"],
+                    "open_questions": ["具体哪天去？", "工坊里有电梯吗？"], "todos": []},
+    },
 ]
 EXAMPLE = EXAMPLES[0]
 
 COUNTER_EXAMPLES = [
+    {"input": "已明确起点和对应的预计路程，旧记录仍写坐标未确认", "wrong": "新增待办让发起人提供坐标",
+     "why": "临时查询缺口已被覆盖，也无人认领任务", "correct": "保留真实未决项，不新增坐标追问或待办"},
     {"input": "方案列出了某桌游店，小明没有认领任务", "wrong": "小明负责订场地",
      "why": "地点字段不能证明责任归属", "correct": "不生成预订待办"},
     {"input": "小王说我来订场地，活动15:00开始", "wrong": "due=15:00",
