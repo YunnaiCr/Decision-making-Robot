@@ -14,7 +14,7 @@ RULES = f"""
 没有历史状态时，只总结本次聊天，不假定已经知道旧约束。
 
 参与者与证据
-1. 按首次参与讨论的顺序列 participants。明确不参加的人排除，其个人要求和未知项也排除。
+1. 按首次参与讨论的顺序列 participants。明确不参加的人排除，其个人要求、人物记录和未知项也排除。
    提到、引用或转发的第三人不自动算参加者。不要用名单外的人凑人数。
 2. evidence 必须逐字引用输入中的连续原文片段。后续明确撤回或替换的要求不保留。
    「都行」「随便」本身不生成要求，但不能抹掉同句话中的具体要求。
@@ -34,13 +34,12 @@ RULES = f"""
 5. budget：人均上限 per_person_max / 总价上限 total_max，至少给一个，金额不猜。
 6. availability：从当天 0 点算分钟；只明确一端时另一端填 0 / 1440，who 填受限的人。
    「七点以后才有空」为 1140-1440；含糊的「晚上」不要擅定成 19:00。
-7. preference：avoid 是忌口/不喜欢的稳定标签（参与校验），常见映射：{v.render_aliases(v.AVOID_ALIASES)}；
+7. preference：avoid 是忌口/不喜欢的稳定标签（仅 hard 参与校验），常见映射：{v.render_aliases(v.AVOID_ALIASES)}；
    want 是偏好/喜欢的东西，只作参考、不参与校验，可以是短语或长句，severity 用 soft；
    want / avoid 可带 context 说明对什么场合或对象成立（如「餐厅」「音乐会」），不写就表示不限场合。
    这不是白名单，未列的忌口照样记录。不能把花生近似成海鲜，也不能凭候选缺标签宣称安全。
    过敏等明确禁忌记 hard，同时在 unknowns 保留需要核实成分的事项。
-   只有用户明确说「平时/一直/以后/习惯」之类长期情况时，才标 scope="long_term"（目前只有 preference 适合长期）；
-   本次的预算、时间、活动和其他要求默认 scope="run"。
+   同一句中不同硬度、期限或场合的要求分开写，各自引用对应原话。
 8. activity：want 使用稳定的活动标识，方案中的 Slot.activity 必须用同一个词。
    常见映射：{v.render_aliases(v.ACTIVITY_ALIASES)}。
    活动名不是固定清单。新活动使用准确、稳定的标识（可用 snake_case 英文；
@@ -54,8 +53,6 @@ RULES = f"""
 10. 包间、噪音、容量、距离等没有对应的结构化字段。不要发明 kind，也不要把硬要求伪装成 preference 或 activity。
     硬要求（「必须有包间」）在 unknowns 保留原话、涉及的人、硬要求；不把这些要求一概降成软约束。
     软偏好（「最好安静些」）可以写进 preference.want（只作参考），不要放进 unknowns 当成未知。
-    关于某人的长期事实/特征（「耳朵不太好」「身高190」）写进 person_notes（who 写人、text 写事实、evidence 写原话），
-    不要放进 preference 或 unknowns。
     只保留用户说清楚的信息：「别太远」不能自行变成 max_distance=10。
 11. unknowns 还可以记录确实缺少且影响决策的信息。不要写自己的抽取过程解释。
     聊天里提到出发地、集合点、中途停靠点或返程地点（「我在XX」「从公司走」「晚上回学校」）时，
@@ -64,6 +61,17 @@ RULES = f"""
 12. 语义归类由你依据上下文完成，不需要先穷举所有属性或向用户逐项确认分类。
     同义说法可归并，但不得改变原意、硬度或 evidence；四种类型装不下时保留自然语言即可。
     不要因为没有字段而丢掉要求，也不要为迁就类型发明阈值。只追问会改变下一步决定的歧义。
+
+记忆判断
+- 先看是谁说自己的事，再看是否持续有效。只从仍参加者本人的明确陈述或确认提取个人长期信息。
+  who 指向本人，evidence 取本人原话，保留否定、期限和场合。转述、玩笑、假设、疑问和推测不写入记忆。
+- 默认 scope="run"。只有明确跨次适用的习惯或持续要求才写 preference 的 scope="long_term"。
+  看完整语义，不靠「一直」「以后」等词触发。预算、空闲时间和本次活动只用于本轮。
+  硬度和期限分别判断：临时禁忌也可为 hard，长期喜好仍可为 soft。
+- person_notes 会长期保存，只写本人明确、持续且与安排有关的事实，text 忠于原意，按需写 context。
+  不从偏好推断病史，也不把偏好再抄成事实。临时状态只提取对本轮有用的要求，不写 person_notes。
+- 本人说别记、已撤回或归属不清时不新增长期记录。仍有效的本次要求照常保留，涉及风险但归属不清时
+  在 unknowns 留下需核实的事。不要声称旧记录已删除。
 """
 
 EXAMPLES: list[dict[str, Any]] = [
@@ -168,19 +176,48 @@ EXAMPLES: list[dict[str, Any]] = [
     },
     {
         "note": "长期偏好带场合，人物事实单独记",
-        "chat": ["01 小禾：我平时喜欢热闹的音乐会", "02 小禾：但吃饭的地方还是安静点好",
-                 "03 小禾：我耳朵不太好，太吵会难受", "04 阿青：周六去吧"],
+        "chat": ["01 小禾：我平时喜欢热闹的音乐会", "02 小禾：我平常吃饭喜欢安静的餐厅",
+                 "03 小禾：我一直耳朵不太好，太吵会难受", "04 阿青：我也去"],
         "delta": {"participants": ["小禾", "阿青"],
                   "add_constraints": [
                       {"kind": "preference", "id": "", "severity": "soft", "who": ["小禾"],
                        "evidence": "我平时喜欢热闹的音乐会", "want": ["热闹"],
                        "context": "音乐会", "scope": "long_term"},
                       {"kind": "preference", "id": "", "severity": "soft", "who": ["小禾"],
-                       "evidence": "吃饭的地方还是安静点好", "want": ["安静"],
+                       "evidence": "我平常吃饭喜欢安静的餐厅", "want": ["安静"],
                        "context": "餐厅", "scope": "long_term"}],
                   "person_notes": [
-                      {"who": "小禾", "text": "耳朵不太好，怕吵", "evidence": "我耳朵不太好，太吵会难受"}],
+                      {"who": "小禾", "text": "耳朵不太好，怕吵", "evidence": "我一直耳朵不太好，太吵会难受"}],
                   "unknowns": []},
+    },
+    {
+        "note": "同一句区分长期喜好和本次禁忌",
+        "chat": ["01 阿青：我每回吃饭都喜欢坐窗边，不过今天别给我点辣的"],
+        "delta": {"participants": ["阿青"], "add_constraints": [
+            {"kind": "preference", "who": ["阿青"], "severity": "soft", "scope": "long_term",
+             "context": "餐厅", "want": ["坐窗边"], "evidence": "我每回吃饭都喜欢坐窗边"},
+            {"kind": "preference", "who": ["阿青"], "severity": "hard", "scope": "run",
+             "avoid": ["spicy"], "evidence": "今天别给我点辣的"}]},
+    },
+    {
+        "note": "转述、玩笑和短期状态不入长期记忆",
+        "chat": ["01 小禾：我室友一直不吃辣，他今天不来", "02 阿青：以后聚餐我全包！",
+                 "03 阿青：开玩笑的，最近嗓子不舒服，今晚找个安静点的餐厅吧"],
+        "delta": {"participants": ["小禾", "阿青"], "person_notes": [],
+                  "add_constraints": [
+                      {"kind": "preference", "who": ["阿青"], "severity": "soft", "scope": "run",
+                       "context": "餐厅", "want": ["安静"], "evidence": "今晚找个安静点的餐厅吧"}]},
+    },
+    {
+        "note": "长期禁忌与明确拒绝记忆",
+        "chat": ["01 阿青：我一直对花生过敏", "02 小禾：我平时喜欢坐窗边，但别记住，今天能靠窗就好"],
+        "delta": {"participants": ["阿青", "小禾"], "person_notes": [],
+                  "add_constraints": [
+                      {"kind": "preference", "who": ["阿青"], "severity": "hard", "scope": "long_term",
+                       "avoid": ["peanut"], "evidence": "我一直对花生过敏"},
+                      {"kind": "preference", "who": ["小禾"], "severity": "soft", "scope": "run",
+                       "want": ["靠窗"], "evidence": "今天能靠窗就好"}],
+                  "unknowns": ["阿青对花生过敏，需核实配料和交叉接触情况"]},
     },
 ]
 
@@ -200,6 +237,16 @@ COUNTER_EXAMPLES = [
     {"input": "先说必须包间、人均最多一百，后明确改成不用包间、人均最多一百五",
      "wrong": "继续保留包间硬要求和旧预算100", "why": "旧要求已被同一人在当前聊天中撤回或替换",
      "correct": "只保留当前有效预算150，不自动记成长期偏好"},
+    {"input": "今晚七点以后我一直有空", "wrong": "记为长期作息",
+     "why": "时间范围限于今晚", "correct": "只提取本轮 availability"},
+    {"input": "我朋友说他一直不吃辣", "wrong": "给发言者记长期忌辣",
+     "why": "发言者在转述", "correct": "不归给本人，影响本次用餐时再问谁参加、谁需要避辣"},
+    {"input": "说以后只吃火锅，随后说明是在开玩笑", "wrong": "保存长期偏好",
+     "why": "后文已否定前述承诺", "correct": "不保留这项要求，也不写人物记录"},
+    {"input": "最近腿疼，今天必须有电梯", "wrong": "把行动不便写入 person_notes",
+     "why": "暂时状态不能推出长期特征", "correct": "只在 unknowns 保留本次电梯硬要求"},
+    {"input": "我平时不吃辣，但别记下来，今天也别点辣", "wrong": "长期保存或完全忽略",
+     "why": "不愿保存仍有本次要求", "correct": "仅本轮 hard avoid，person_notes 留空"},
 ]
 
 
@@ -208,9 +255,9 @@ def _render() -> str:
     for index, example in enumerate(EXAMPLES, 1):
         blocks.append(f"例子 {index}（{example['note']}）\n聊天记录：\n"
                       + "\n".join(example["chat"]) + "\n输出：\n"
-                      + json.dumps(example["delta"], ensure_ascii=False, indent=2))
+                      + json.dumps(example["delta"], ensure_ascii=False, separators=(",", ":")))
     blocks.append("反例（输入、错误、原因、正确处理）：\n"
-                  + json.dumps(COUNTER_EXAMPLES, ensure_ascii=False, indent=2))
+                  + json.dumps(COUNTER_EXAMPLES, ensure_ascii=False, separators=(",", ":")))
     return "\n\n".join(blocks)
 
 

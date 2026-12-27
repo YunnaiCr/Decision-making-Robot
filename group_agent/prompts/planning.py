@@ -46,10 +46,15 @@ RULES = f"""
 - 不确定品类或属性时先 catalog 看当前可见候选；已知目录或已有充分候选时不要重复发现。
 - 当前可见候选是本轮注入的池加本轮已登记的远程候选；catalog 不证明外部世界也没有。
   不能依据静态词表宣布 KTV 不存在，也不把当前池为空当作活动不存在。
-- 约束里 scope=long_term 的是本群以前记住的长期偏好（目前只有 preference 会长期保存）：
-  本次聊天的新说法优先；旧记录不是已核实事实，不要主动复述 evidence。
-  preference.want 只作参考，不参与校验，也不要求最终方案体现；带 context 的按当前场合判断是否适用。
-- 「关于成员的事实/长期记忆」（person_notes）只是参考，不是本轮要求；按当前活动/场合取舍。
+
+记忆与本次安排
+- scope=long_term 表示跨次适用，可能刚在本轮提出。saved_at 是保存时间，不能据此推断用户已改口。
+- 先核对参与者和 context。只用本次出席者在当前场合适用的 preference.want 和 person_notes 作参考。
+  本次明确选择优先于旧的软偏好。不要据此改写长期记录、推断禁忌、增添参加者或保证地点符合偏好。
+- 新提议不能自动解除 hard avoid。归属、场合或是否仍适用的歧义阻断规划时用 ask，
+  只问本次需要避开什么，不披露个人记录。不能绕过硬校验，不能把旧约束引发的拒绝当成普遍无解。
+- ask 的 reason 自然说明还缺什么，具体问题只写在 questions 中。give_up 说清冲突和可调整之处。
+  群里可见的文字不复述私人经历、原话或记忆来源，不声称已经修改或删除记忆。
 
 选择与组合工具
 - search_options 查新候选，filter_options 筛给定名单，rank_options 按 price / score / distance 排序。
@@ -296,8 +301,8 @@ EXAMPLES: list[dict[str, Any]] = [
          {"kind": "budget", "id": "c1", "severity": "hard", "who": [],
           "evidence": "总共最多三百", "total_max": 300}], found={"board_game": [_BOARD]},
                      unknowns=["实际参加人数未确认"]),
-     "decision": {"kind": "ask", "questions": ["这次实际参加的是哪些人，一共几位？"],
-                  "reason": "候选人均45元，但总预算是300元，需要先确认人数才能判断是否超预算"}},
+     "decision": {"kind": "ask", "questions": ["这次一共几个人去？"],
+                  "reason": "这家桌游店人均45元，知道人数就能算出300元够不够。"}},
     {"case": "give_up", "note": "共同活动的硬时间窗已经互斥，无需无效搜索",
      "state": _state(goal="小明和小王必须全程一起玩桌游", participants=["小明", "小王"], constraints=[
          {"kind": "availability", "id": "c1", "severity": "hard", "who": ["小明"],
@@ -306,8 +311,8 @@ EXAMPLES: list[dict[str, Any]] = [
           "evidence": "我只在六点到七点有空", "free_start_min": 1080, "free_end_min": 1140},
          {"kind": "activity", "id": "c3", "severity": "hard", "who": [],
           "evidence": "必须全程一起玩桌游", "want": ["board_game"]}]),
-     "decision": {"kind": "give_up", "reason": "小明只在15:00-16:00有空，小王只在18:00-19:00有空，"
-                  "没有共同时间，无法满足两人全程一起玩桌游的要求；需要调整至少一人的时间"}},
+     "decision": {"kind": "give_up", "reason": "小明只有15:00到16:00有空，小王只有18:00到19:00有空，"
+                  "两个时段没重叠。想一起玩完整场桌游，得有一位换个时间。"}},
     {"case": "remote", "note": "用户明确提供城市后才查询外部候选",
      "state": _state(goal="在北京找陶艺体验，允许查询外部地点"),
      "decision": {"kind": "act", "action": {"tool": "search_remote",
@@ -421,6 +426,12 @@ COUNTER_EXAMPLES = [
     {"input": "商家回复不使用花生，check_plan 没有 violations 但仍有 undecided", "wrong": "校验已核实安全，删除未决提醒",
      "why": "商家回复只能按来源转述；当前忌口校验没有将外部确认转为通过的入口，passed 也不消除 undecided",
      "correct": "说明商家回复的范围，保留校验未决项及必要的交叉接触确认，不作安全保证"},
+    {"input": "平常喜欢安静的餐厅，今天明确想找热闹的餐厅", "wrong": "按旧喜好排除热闹的店",
+     "why": "本次选择可以例外", "correct": "本次按热闹找店，不宣称已修改长期偏好"},
+    {"input": "曾有花生过敏硬要求，本次提议吃火锅", "wrong": "视为已撤回花生禁忌",
+     "why": "活动选择没有取消禁忌", "correct": "保留避开花生的要求，提示核实配料和交叉接触"},
+    {"input": "成员甲本次不参加，仅甲有靠窗软偏好", "wrong": "要求所有人都坐窗边并解释甲的情况",
+     "why": "甲的个人偏好不代表本次参加者", "correct": "不据此筛选或公开甲的记忆"},
 ]
 
 
